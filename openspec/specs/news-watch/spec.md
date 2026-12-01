@@ -371,7 +371,7 @@ recency    : 機械判定 (0-10) — 更新日の新しさ（publishedAt基準�
 - **Components**: **Radix UI primitives** + **lucide-react** icons
 - **Theme**: **next-themes** (light/dark/system toggle)
 - **Toasts**: **sonner** (rich notifications)
-- **LLM**: Gemini 3.1 Flash Lite (via `@google/generative-ai` SDK)
+- **LLM**: Gemini 3.1 Flash Lite (via `@google/genai` SDK)
 - **News Sources**: Zenn, Qiita, Tech Blog, @IT, CodeZine, ZDNet Japan, 日経クロステック, クラウド Watch, Hatena Bookmark IT hotentry/entrylist feeds
 - **Deployment**: Vercel
 

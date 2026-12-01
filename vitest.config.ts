@@ -6,11 +6,6 @@ export default defineConfig({
     globals: true,
     include: ["tests/**/*.test.{ts,tsx}"],
     setupFiles: ["./tests/setup-env.ts"],
-    server: {
-      deps: {
-        inline: ["@google/generative-ai"],
-      },
-    },
     coverage: {
       provider: "v8",
       reporter: ["text", "html", "json-summary"],

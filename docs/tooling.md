@@ -7,8 +7,8 @@ AGENTS.md の「ツール使用に関するガイドライン」の詳細版。
 - `npx` や `npm` を利用せず、`pnpm exec` や `pnpm` を使用する。
 - `preinstall` の `scripts/only-pnpm.mjs` は `npm_config_user_agent` が `pnpm` と確認できる場合だけ install を許可する。値が欠落・空の場合も判定不能として停止するため、パッケージマネージャ経由で実行する。
 - `pnpm-workspace.yaml` の `minimumReleaseAgeExclude` は、指定したパッケージの指定バージョンだけ release-age gate を迂回する。例外を追加するときは対象を限定し、必要性を個別に確認する。
-- `pnpm-workspace.yaml` の `overrides` では Hono を監査済みの修正版 `4.13.13`、Vite `8.1.3` を同一メジャーの修正版 `8.1.6`、`fast-uri` を `3.1.9`、`ip-address` を `10.7.4` に固定し、依存元の許容範囲を越える advisory 修正として `minimatch` を `11.0.1`、`glob` を `14.0.2` に固定している。両ライブラリを使う Workflow / Vercel の呼び出しは既存の `minimatch()` / `glob()` API を使う。依存元が指定するバージョンより優先されるため、更新時は脆弱性修正を含み、呼び出し側と互換な版か確認する。
-- Vercel Workflow `5.2.3` は `@vercel/functions@3.10.5` を経由して `@vercel/oidc@4.0.5` を使う。両パッケージの版がそろったため、以前の OIDC 依存辺 override は削除した。`@swc/core`、`cbor-extract`、`koffi` の install scripts は明示的に拒否する。
+- `pnpm-workspace.yaml` の `overrides` では Hono を監査済みの修正版 `4.13.13`、Vite `8.1.3` を同一メジャーの修正版 `8.1.6`、`fast-uri` を `3.1.9`、`ip-address` を `10.7.4` に固定し、依存元の許容範囲を越える advisory 修正として `minimatch` を `11.0.1`、`glob` を `14.0.6`、`cross-spawn@7` を `7.1.0` に固定している。これらを使う Workflow / Vercel / ESLint の呼び出しは互換性を確認する。依存元が指定するバージョンより優先されるため、更新時は脆弱性修正を含む互換版か確認する。
+- Vercel Workflow `5.2.3` は `@vercel/functions@3.10.5` を経由して `@vercel/oidc@4.0.5` を使う。両パッケージの版がそろったため、以前の OIDC 依存辺 override は削除した。`@swc/core`、`cbor-extract`、`koffi`、`protobufjs` の install scripts は明示的に拒否する。`protobufjs` の `postinstall` は依存元の版指定を確認して警告するだけで、公開済みの `index.js` / `src/` ランタイムを生成しない。
 - Workflow SDK / Vercel CLI の依存で検出された脆弱性を修正するため、`undici` 7 は `7.30.1`、6 は `6.29.1`、`nanoid` 5、`zod` 3 / 4、`body-parser` 2、`qs` 6 はパッチ済み版へ固定し、`devalue` は `5.9.3` に固定する。`zod@3` を要求する Vercel CLI のスキーマは `passthrough()` / `extend()` など v4 互換 API を使うことを確認して v4 に統一した。nanoid 3 など別majorの利用箇所には適用しない。
 - Vitest coverage は SDK が生成する `src/app/.well-known/workflow/**` だけを集計対象から除外する。`src/workflows/**` などアプリ側の Workflow 実装は従来どおり計測する。
 - ESLint も SDK が生成する `src/app/.well-known/workflow/**` を除外する。アプリ側 Workflow 実装はLint対象に含める。

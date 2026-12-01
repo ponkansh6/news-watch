@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { LLM_MODEL, scoreArticle, scoreArticles } from "../../../src/lib/llm";
 
-// Mock @google/generative-ai
+// Mock @google/genai
 const {
   mockGenerateContent,
   mockClaimGeminiAttempt,
@@ -20,12 +20,21 @@ vi.mock("@/lib/db/repository/gemini-rate-limit-repository", () => ({
   completeGeminiAttempt: mockCompleteGeminiAttempt,
 }));
 
-vi.mock("@google/generative-ai", () => {
+vi.mock("@google/genai", () => {
   return {
-    GoogleGenerativeAI: class {
-      getGenerativeModel = vi.fn().mockReturnValue({
-        generateContent: mockGenerateContent,
-      });
+    GoogleGenAI: class {
+      models = {
+        generateContent: async ({
+          contents,
+          config,
+        }: {
+          contents: string;
+          config?: { httpOptions?: { timeout?: number } };
+        }) => {
+          const result = await mockGenerateContent(contents, config?.httpOptions);
+          return { text: result.response.text() };
+        },
+      };
     },
   };
 });
@@ -207,7 +216,10 @@ describe("gemini llm module", () => {
 
       expect(mockGenerateContent).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ timeout: 30_000 }),
+        expect.objectContaining({
+          timeout: 30_000,
+          retryOptions: { attempts: 1 },
+        }),
       );
     });
 
@@ -226,7 +238,10 @@ describe("gemini llm module", () => {
 
       expect(mockGenerateContent).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ timeout: expect.any(Number) }),
+        expect.objectContaining({
+          timeout: expect.any(Number),
+          retryOptions: { attempts: 1 },
+        }),
       );
       const timeout = mockGenerateContent.mock.calls[0]?.[1]?.timeout;
       expect(timeout).toBeGreaterThan(0);

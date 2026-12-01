@@ -7,9 +7,20 @@ const { mockGenerateContent, mockClaim, mockBegin, mockComplete } = vi.hoisted((
   mockComplete: vi.fn(),
 }));
 
-vi.mock("@google/generative-ai", () => ({
-  GoogleGenerativeAI: class {
-    getGenerativeModel = vi.fn().mockReturnValue({ generateContent: mockGenerateContent });
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: class {
+    models = {
+      generateContent: async ({
+        contents,
+        config,
+      }: {
+        contents: string;
+        config?: { httpOptions?: { timeout?: number } };
+      }) => {
+        const result = await mockGenerateContent(contents, config?.httpOptions);
+        return { text: result.response.text() };
+      },
+    };
   },
 }));
 
@@ -155,5 +166,12 @@ describe("callGemini shared rate limit", () => {
       "failed_to_record_gemini_attempt",
     );
     expect(mockGenerateContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a textless response as a failed attempt", async () => {
+    mockGenerateContent.mockResolvedValue({ response: { text: () => undefined } });
+
+    await expect(callGemini("prompt", 100, 1_000, 0)).rejects.toThrow("Gemini API error");
+    expect(mockComplete).toHaveBeenCalledWith(owner, "attempt-1", "failed");
   });
 });

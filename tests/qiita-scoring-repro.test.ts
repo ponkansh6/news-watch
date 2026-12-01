@@ -278,23 +278,21 @@ describe("Qiita scoring reproduction: 75 fetched, 0 scored", () => {
     process.env.GOOGLE_API_KEY = "test-key";
 
     const origFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: () =>
-        Promise.resolve({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    text: '{"summary":"テスト","ntt_relevance":5,"usefulness":5,"reason":"テスト理由"}',
-                  },
-                ],
-              },
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: '{"summary":"テスト","ntt_relevance":5,"usefulness":5,"reason":"テスト理由"}',
+                },
+              ],
             },
-          ],
-        }),
-    });
+          },
+        ],
+      }),
+    );
 
     try {
       const { scoreArticle } = await import("@/lib/llm");

@@ -8,15 +8,22 @@ const { mockGenerateContent, mockAgeStartedAttempt } = vi.hoisted(() => ({
   mockAgeStartedAttempt: vi.fn(),
 }));
 
-vi.mock("@google/generative-ai", () => {
+vi.mock("@google/genai", () => {
   return {
-    GoogleGenerativeAI: class {
-      getGenerativeModel = vi.fn().mockReturnValue({
-        generateContent: async (prompt: string, options?: { timeout?: number }) => {
+    GoogleGenAI: class {
+      models = {
+        generateContent: async ({
+          contents,
+          config,
+        }: {
+          contents: string;
+          config?: { httpOptions?: { timeout?: number } };
+        }) => {
           await mockAgeStartedAttempt();
-          return mockGenerateContent(prompt, options);
+          const result = await mockGenerateContent(contents, config?.httpOptions);
+          return { text: result.response.text() };
         },
-      });
+      };
     },
   };
 });

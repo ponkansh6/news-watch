@@ -5,9 +5,20 @@ import { geminiRequestAttempts, geminiRequestSlot } from "@/lib/db/schema";
 
 const { mockGenerateContent } = vi.hoisted(() => ({ mockGenerateContent: vi.fn() }));
 
-vi.mock("@google/generative-ai", () => ({
-  GoogleGenerativeAI: class {
-    getGenerativeModel = vi.fn().mockReturnValue({ generateContent: mockGenerateContent });
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: class {
+    models = {
+      generateContent: async ({
+        contents,
+        config,
+      }: {
+        contents: string;
+        config?: { httpOptions?: { timeout?: number } };
+      }) => {
+        const result = await mockGenerateContent(contents, config?.httpOptions);
+        return { text: result.response.text() };
+      },
+    };
   },
 }));
 

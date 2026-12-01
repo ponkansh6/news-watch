@@ -26,15 +26,20 @@ const { mockGenerateContent } = vi.hoisted(() => ({
   mockGenerateContent: vi.fn(),
 }));
 
-vi.mock("@google/generative-ai", () => ({
-  GoogleGenerativeAI: class {
-    getGenerativeModel = vi.fn().mockReturnValue({
-      generateContent: mockGenerateContent,
-    });
-  },
-  TaskType: {
-    RETRIEVAL_QUERY: "RETRIEVAL_QUERY",
-    RETRIEVAL_DOCUMENT: "RETRIEVAL_DOCUMENT",
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: class {
+    models = {
+      generateContent: async ({
+        contents,
+        config,
+      }: {
+        contents: string;
+        config?: { httpOptions?: { timeout?: number } };
+      }) => {
+        const result = await mockGenerateContent(contents, config?.httpOptions);
+        return { text: result.response.text() };
+      },
+    };
   },
 }));
 

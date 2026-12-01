@@ -1,4 +1,4 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenAI } from "@google/genai";
 import { LLM_MAX_RETRIES, LLM_BACKOFF_BASE_MS, LLM_GEN_TEMPERATURE } from "../constants";
 import {
   beginGeminiAttempt,
@@ -58,15 +58,12 @@ export async function callGemini(
   const apiKey = process.env.GOOGLE_API_KEY;
   if (!apiKey) throw new Error("GOOGLE_API_KEY environment variable is not set");
 
-  const genAI = new GoogleGenerativeAI(apiKey);
-  const model = genAI.getGenerativeModel({
-    model: LLM_MODEL,
-    generationConfig: {
-      responseMimeType: "application/json",
-      maxOutputTokens: maxTokens,
-      temperature: LLM_GEN_TEMPERATURE,
-    },
-  });
+  const genAI = new GoogleGenAI({ apiKey, apiVersion: "v1beta", enterprise: false });
+  const generationConfig = {
+    responseMimeType: "application/json",
+    maxOutputTokens: maxTokens,
+    temperature: LLM_GEN_TEMPERATURE,
+  };
 
   const requestDeadline = deadlineAt ?? Date.now() + timeoutMs * (retries + 1);
   let attemptsSent = 0;
@@ -112,11 +109,19 @@ export async function callGemini(
     options?.onHttpAttempt?.();
     let responseText: string;
     try {
-      const result = await model.generateContent(prompt, {
-        timeout: Math.min(timeoutMs, remainingMs),
+      const response = await genAI.models.generateContent({
+        model: LLM_MODEL,
+        contents: prompt,
+        config: {
+          ...generationConfig,
+          httpOptions: {
+            timeout: Math.min(timeoutMs, remainingMs),
+            retryOptions: { attempts: 1 },
+          },
+        },
       });
-      const response = await result.response;
-      responseText = response.text();
+      responseText = response.text ?? "";
+      if (!responseText) throw new Error("Gemini response did not contain text");
     } catch (err: unknown) {
       // Persist every network attempt before retrying. A failed write leaves
       // the owner held, preventing another worker from sending around it.

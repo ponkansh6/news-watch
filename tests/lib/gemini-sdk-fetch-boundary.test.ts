@@ -57,5 +57,23 @@ describe("Gemini SDK fetch boundary", () => {
     expect(events.map(({ name }) => name)).toEqual(["sdk-callback", "fetch-start"]);
     expect(events[1].at).toBeGreaterThanOrEqual(events[0].at);
     expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1);
+    const request = vi.mocked(globalThis.fetch).mock.calls[0]?.[0];
+    expect(String(request)).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
+    );
+  });
+
+  it("leaves retries to the rate-limited application client", async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 429, message: "rate limited", status: "RESOURCE_EXHAUSTED" } },
+        {
+          status: 429,
+        },
+      ),
+    );
+
+    await expect(callGemini("local prompt", 32, 5_000, 0)).rejects.toThrow("Gemini API error");
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1);
   });
 });
