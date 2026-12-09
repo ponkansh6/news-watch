@@ -78,7 +78,7 @@
     "tsc-files": "^1.1.4",
     "typescript": "^6.0.3",
     "vercel": "^65.9.0",
-    "vitest": "^5.0.5"
+    "vitest": "5.0.5"
   },
   "engines": {
     "node": "24.22.1",

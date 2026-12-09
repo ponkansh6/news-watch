@@ -55,3 +55,15 @@ AGENTS.md の「ツール使用に関するガイドライン」の詳細版。
 
 - GitHub Actions で lint / type-check / vitest / カバレッジ Tier / spec 参照 / スモークテストを実行。
 - フックは `--no-verify` で迂回できるため、CI が非迂回の検査層となる。
+- pre-commit の formatter は `pnpm-lock.yaml` を除外し、依存ロックファイルには `secretlint` を実行する。Vitest と `@vitest/coverage-v8` は同じバージョンに固定する。
+
+## 定期依存監査・更新
+
+- `bash scripts/dependency-maintenance.sh` は承認済み `origin/master` を一時 clone し、監査後に宣言済みのバージョン範囲内で依存を更新する。通常の `pnpm audit`、security-check、pre-commit、pre-push を通過した lockfile 更新だけを `origin/master` に push する。範囲内に更新がない場合や監査・検証・本番DB drift検査に失敗した場合は push しない。
+- ローカルcronを毎週月曜 09:17 JST に動かす場合は、ホストのcronタイムゾーンを JST に設定し、次の行を `crontab -e` に登録する。
+
+  ```cron
+  17 9 * * 1 umask 077; /usr/bin/mkdir -p "$HOME/.local/state/news-watch" && PATH="$HOME/.local/bin:/usr/bin:/bin" /bin/bash /home/shunki/working/news-watch/scripts/dependency-maintenance.sh >>"$HOME/.local/state/news-watch/dependency-maintenance.log" 2>&1 # news-watch-dependency-maintenance
+  ```
+
+- 実行には GitHub への非対話 SSH 読み書き、Node.js `24.22.1`、pnpm `11.9.0`、Git hooks に必要なローカル認証情報が必要。ログは `~/.local/state/news-watch/dependency-maintenance.log` に追記する。

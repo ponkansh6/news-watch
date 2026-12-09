@@ -375,6 +375,13 @@ recency    : 機械判定 (0-10) — 更新日の新しさ（publishedAt基準�
 - **News Sources**: Zenn, Qiita, Tech Blog, @IT, CodeZine, ZDNet Japan, 日経クロステック, クラウド Watch, Hatena Bookmark IT hotentry/entrylist feeds
 - **Deployment**: Vercel
 
+### Dependency Maintenance
+
+- `scripts/dependency-maintenance.sh` runs from the host's weekly JST cron in an isolated clone of `origin/master`.
+- It audits dependencies and updates only versions allowed by the existing package manifest ranges. It does not change dependency overrides or use latest-version mode.
+- It pushes a lockfile-only update to `origin/master` only after the repository security check, Git hooks, and production schema drift check pass. Audit, update, or validation failures leave the remote branch unchanged.
+- The scheduled host provides non-interactive GitHub SSH access, the pinned Node.js and pnpm versions, and the local credentials required by the production schema hook.
+
 ## 7. Test Strategy
 
 | Test Type                       | Coverage Target | Measured (2026-08-08)                               |

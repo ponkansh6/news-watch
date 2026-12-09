@@ -52,7 +52,7 @@ pre-commit は以下を順に実行する:
 2. `pnpm exec tsgo --noEmit` — TypeScript 型チェック
 3. `pnpm exec lint-staged` — ステージングファイルへの自動修正・関連テスト実行
    - `*.{ts,tsx}` → `oxfmt --write` + `vitest related --passWithNoTests`（関連テストが失敗すると error）
-   - `*.{js,jsx,json,md,mjs,cjs}` → `oxfmt --write`
+   - `*.{js,jsx,mjs,cjs,mts,cts,json,md,css,yaml,yml}` → `oxfmt --write`。`pnpm-lock.yaml` は Oxfmt が対象外にするため formatter の対象から除外するが、`secretlint` は実行する
 4. `bash scripts/check-spec-update.sh` — spec.md 未更新の warning（ブロックしない）
 
 - **warning 全般**: lint-staged が oxfmt の自動修正を行った場合、修正ログや警告が出力されることがある。これらは原則自動対処されるため、手動介入は不要。
