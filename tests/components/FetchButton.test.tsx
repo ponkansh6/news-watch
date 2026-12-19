@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent, act, within } from "../lib/test-utils";
 import userEvent from "@testing-library/user-event";
-import { useState, useEffect, useRef } from "react";
+import { Suspense, useState, useEffect, useRef } from "react";
 import FetchButton from "../../src/app/fetch-button";
 import { NewsSection } from "@/components/news/news-section";
 import { RefreshProvider } from "../../src/app/refresh-context";
@@ -1220,6 +1220,18 @@ describe("Refresh lifecycle integration", () => {
 
   it("keeps skeleton visible until new articles arrive after refresh", async () => {
     const user = userEvent.setup();
+    let releaseRsc: (() => void) | null = null;
+    let rscReady = false;
+    const rscGate = new Promise<void>((resolve) => {
+      releaseRsc = resolve;
+    });
+
+    function RscNews({ articles }: { articles: Article[] }) {
+      if (articles.some((article) => article.id === newScoredArticle.id) && !rscReady) {
+        throw rscGate;
+      }
+      return <NewsSection articles={articles} />;
+    }
 
     // ----- wrapper that simulates RSC page behavior -----
     // Manages articles state and reacts to router.refresh()
@@ -1241,16 +1253,16 @@ describe("Refresh lifecycle integration", () => {
       return (
         <RefreshProvider>
           <FetchButton selectedSource="zenn" onSourceChange={mockOnSourceChange} />
-          <NewsSection articles={articles} />
+          <Suspense fallback={<NewsSection articles={initialMockArticles} />}>
+            <RscNews articles={articles} />
+          </Suspense>
         </RefreshProvider>
       );
     }
 
-    // Wire mockRefresh to simulate RSC re-render with new articles
+    // Simulate the refreshed Server Component payload arriving before it is ready to commit.
     mockRefresh.mockImplementation(() => {
-      if (rscRefresh) {
-        rscRefresh([...initialMockArticles, newScoredArticle]);
-      }
+      rscRefresh?.([...initialMockArticles, newScoredArticle]);
     });
 
     // Controlled fetch promise
@@ -1279,7 +1291,9 @@ describe("Refresh lifecycle integration", () => {
     expect(screen.getByText("既存記事 2")).toBeInTheDocument();
 
     // ----- Phase 3: API completes, scoring done -----
-    resolveFetch(jsonResponse({ ok: true, results: [{ fetched: 3, saved: 1, errors: [] }] }));
+    await act(async () => {
+      resolveFetch(jsonResponse({ ok: true, results: [{ fetched: 3, saved: 1, errors: [] }] }));
+    });
 
     // After API returns but before RSC data arrives:
     // updating indicator must STILL be visible, old articles stay dimmed
@@ -1290,18 +1304,20 @@ describe("Refresh lifecycle integration", () => {
     // OLD articles remain visible but dimmed
     expect(screen.getByText("既存記事 1")).toBeInTheDocument();
     expect(screen.getByText("既存記事 2")).toBeInTheDocument();
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("スコアリング済み新着記事")).not.toBeInTheDocument();
 
     // "0件" empty state must NOT appear during loading
     expect(screen.queryByText("(0件)")).not.toBeInTheDocument();
 
     // ----- Phase 4: RSC refresh delivers new articles -----
-    // mockRefresh was already called inside startTransition.
-    // It called rscRefresh which updated articles to include newScoredArticle.
-    // Wait for the new article to appear (skeleton cleared).
-    await waitFor(() => {
-      expect(screen.getByText("スコアリング済み新着記事")).toBeInTheDocument();
+    // Allow the suspended RSC payload to render and finish the transition.
+    await act(async () => {
+      rscReady = true;
+      releaseRsc?.();
     });
 
+    expect(screen.getByText("スコアリング済み新着記事")).toBeInTheDocument();
     // Once new article is visible, skeleton must be gone
     expect(screen.queryByText("(更新中...)")).not.toBeInTheDocument();
     // Article count must show 3

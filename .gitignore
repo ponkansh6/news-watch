@@ -52,3 +52,4 @@ test.db
 log/
 shared_plan/
 /.swc
+/.dependency-maintenance/

@@ -377,7 +377,8 @@ recency    : 機械判定 (0-10) — 更新日の新しさ（publishedAt基準�
 
 ### Dependency Maintenance
 
-- `scripts/dependency-maintenance.sh` runs from the host's weekly JST cron in an isolated clone of `origin/master`.
+- `scripts/dependency-maintenance.sh` runs from the host's weekly JST cron using `.dependency-maintenance/` for its log, lock, isolated temporary clone, pnpm cache/state, and Corepack cache. It retains the host's configured pnpm store. The temporary clone is removed when the script exits.
+- The maintenance run limits Vitest to one worker so its coverage tests use less memory alongside the pre-push smoke-test lane.
 - It audits dependencies and updates only versions allowed by the existing package manifest ranges. It does not change dependency overrides or use latest-version mode.
 - It pushes a lockfile-only update to `origin/master` only after the repository security check, Git hooks, and production schema drift check pass. Audit, update, or validation failures leave the remote branch unchanged.
 - The scheduled host provides non-interactive GitHub SSH access, the pinned Node.js and pnpm versions, and the local credentials required by the production schema hook.

@@ -59,11 +59,11 @@ AGENTS.md の「ツール使用に関するガイドライン」の詳細版。
 
 ## 定期依存監査・更新
 
-- `bash scripts/dependency-maintenance.sh` は承認済み `origin/master` を一時 clone し、監査後に宣言済みのバージョン範囲内で依存を更新する。通常の `pnpm audit`、security-check、pre-commit、pre-push を通過した lockfile 更新だけを `origin/master` に push する。範囲内に更新がない場合や監査・検証・本番DB drift検査に失敗した場合は push しない。
+- `bash scripts/dependency-maintenance.sh` は承認済み `origin/master` を `.dependency-maintenance/work/` 内の一時ディレクトリに clone し、監査後に宣言済みのバージョン範囲内で依存を更新する。一時 clone は終了時に削除される。作業 clone、排他 lock、pnpm の cache/state、Corepack cache は `.dependency-maintenance/` 以下に保存する。pnpm store は既存の設定（このホストでは `/srv/pnpm-store/v11`）を使う。pre-push の他の検査と並行する Vitest のメモリ競合を抑えるため、テスト worker は1つに制限する。通常の `pnpm audit`、security-check、pre-commit、pre-push を通過した lockfile 更新だけを `origin/master` に push する。範囲内に更新がない場合や監査・検証・本番DB drift検査に失敗した場合は push しない。
 - ローカルcronを毎週月曜 09:17 JST に動かす場合は、ホストのcronタイムゾーンを JST に設定し、次の行を `crontab -e` に登録する。
 
   ```cron
-  17 9 * * 1 umask 077; /usr/bin/mkdir -p "$HOME/.local/state/news-watch" && PATH="$HOME/.local/bin:/usr/bin:/bin" /bin/bash /home/shunki/working/news-watch/scripts/dependency-maintenance.sh >>"$HOME/.local/state/news-watch/dependency-maintenance.log" 2>&1 # news-watch-dependency-maintenance
+  17 9 * * 1 umask 077; /usr/bin/mkdir -p /home/shunki/working/news-watch/.dependency-maintenance && PATH="$HOME/.local/bin:/usr/bin:/bin" /bin/bash /home/shunki/working/news-watch/scripts/dependency-maintenance.sh >>/home/shunki/working/news-watch/.dependency-maintenance/dependency-maintenance.log 2>&1 # news-watch-dependency-maintenance
   ```
 
-- 実行には GitHub への非対話 SSH 読み書き、Node.js `24.22.1`、pnpm `11.9.0`、Git hooks に必要なローカル認証情報が必要。ログは `~/.local/state/news-watch/dependency-maintenance.log` に追記する。
+- 実行には GitHub への非対話 SSH 読み書き、Node.js `24.22.1`、pnpm `11.9.0`、Git hooks に必要なローカル認証情報が必要。ログは `.dependency-maintenance/dependency-maintenance.log` に追記する。
