@@ -10,15 +10,25 @@ import { SOURCES } from "@/lib/sources";
 import type { ArticleListRow as Article } from "@/components/article/article-list";
 import "@testing-library/jest-dom/vitest";
 
-const { mockPush, mockRefresh, mockInvalidateArticlesAfterFetch, useTransitionOverride } =
-  vi.hoisted(() => ({
-    mockPush: vi.fn(),
-    mockRefresh: vi.fn(),
+const {
+  mockPush,
+  mockRefresh,
+  mockRouter,
+  mockInvalidateArticlesAfterFetch,
+  useTransitionOverride,
+} = vi.hoisted(() => {
+  const mockPush = vi.fn();
+  const mockRefresh = vi.fn();
+  return {
+    mockPush,
+    mockRefresh,
+    mockRouter: { push: mockPush, refresh: mockRefresh },
     mockInvalidateArticlesAfterFetch: vi.fn().mockResolvedValue({ ok: true }),
     useTransitionOverride: {
       current: null as (() => [boolean, (callback: () => void) => void]) | null,
     },
-  }));
+  };
+});
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -33,10 +43,7 @@ vi.mock("@/app/actions", () => ({
 }));
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({
-    push: mockPush,
-    refresh: mockRefresh,
-  }),
+  useRouter: () => mockRouter,
 }));
 
 // Shared mock articles used across tests
@@ -111,6 +118,156 @@ describe("FetchButton", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("does not navigate for an unsupported source and reports aggregate failures", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (input === "/api/refresh-jobs" && init?.method === "POST") return jsonResponse({}, 500);
+      if (input === "/api/refresh-jobs") return jsonResponse({ job: null });
+      return jsonResponse({});
+    });
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /一括更新/ }));
+    expect(
+      await screen.findByText(
+        "一括更新を開始できませんでした。しばらくしてから再度お試しください。",
+      ),
+    ).toBeTruthy();
+    const select = screen.getByRole("combobox");
+    fireEvent.change(select, { target: { value: "unsupported" } });
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("reports a busy aggregate slot when the joined job cannot be read", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (input === "/api/refresh-jobs" && init?.method === "POST")
+        return jsonResponse({ jobId: "busy" }, 409);
+      if (input === "/api/refresh-jobs/busy") return jsonResponse({}, 503);
+      return jsonResponse({ job: null });
+    });
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /一括更新/ }));
+    expect(
+      await screen.findByText("個別ソースの更新が実行中です。完了後に再度お試しください。"),
+    ).toBeTruthy();
+  });
+
+  it("joins a busy aggregate job returned by the start endpoint", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (input === "/api/refresh-jobs" && init?.method === "POST")
+        return jsonResponse({ jobId: "joined" }, 409);
+      if (input === "/api/refresh-jobs/joined")
+        return jsonResponse({
+          job: {
+            jobId: "joined",
+            status: "running",
+            revision: 1,
+            currentSourceId: null,
+            errorCode: null,
+            sources: [],
+          },
+        });
+      return jsonResponse({ job: null });
+    });
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /一括更新/ }));
+
+    expect(await screen.findByRole("region", { name: "総合更新の進捗" })).toBeTruthy();
+  });
+
+  it("shows a polling error when aggregate status cannot be read", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (input === "/api/refresh-jobs" && init?.method === "POST")
+        return jsonResponse(
+          { jobId: "poll-error", status: "running", revision: 1, sources: [] },
+          202,
+        );
+      if (input === "/api/refresh-jobs/poll-error") return jsonResponse({}, 503);
+      return jsonResponse({ job: null });
+    });
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /一括更新/ }));
+
+    expect(
+      await screen.findByText("更新状況を取得できません。しばらくしてから再読み込みしてください。"),
+    ).toBeTruthy();
+  });
+
+  it("rejects a malformed successful aggregate response", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+      input === "/api/refresh-jobs" && init?.method === "POST"
+        ? jsonResponse({ jobId: "bad", sources: "invalid" })
+        : jsonResponse({ job: null }),
+    );
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /一括更新/ }));
+
+    expect(
+      await screen.findByText(
+        "一括更新を開始できませんでした。しばらくしてから再度お試しください。",
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    ["partial", "一部のソースでエラーがありました"],
+    ["failed", "総合更新に失敗しました"],
+  ])("shows the %s aggregate job summary", async (status, summary) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        job: {
+          jobId: `job-${status}`,
+          status,
+          revision: 1,
+          currentSourceId: null,
+          errorCode: null,
+          sources: [
+            {
+              sourceId: "zenn",
+              status: "failed",
+              resultCount: null,
+              errorCode: null,
+              cacheInvalidatedAt: null,
+            },
+          ],
+        },
+      }),
+    );
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    expect(await screen.findByText(summary)).toBeInTheDocument();
   });
 
   it("renders select dropdown with correct sources", () => {
@@ -477,6 +634,72 @@ describe("FetchButton", () => {
     );
   });
 
+  it("refreshes articles when restoring a job with an already invalidated source", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (input === "/api/refresh-jobs")
+        return jsonResponse({
+          job: {
+            jobId: "job-invalidated",
+            status: "running",
+            revision: 1,
+            currentSourceId: "zenn",
+            errorCode: null,
+            sources: [
+              {
+                sourceId: "zenn",
+                status: "invalidated",
+                resultCount: 1,
+                errorCode: null,
+                cacheInvalidatedAt: "2025-01-01T00:00:00.000Z",
+              },
+            ],
+          },
+        });
+      return jsonResponse({
+        job: {
+          jobId: "job-invalidated",
+          status: "completed",
+          revision: 2,
+          currentSourceId: null,
+          errorCode: null,
+          sources: [
+            {
+              sourceId: "zenn",
+              status: "invalidated",
+              resultCount: 1,
+              errorCode: null,
+              cacheInvalidatedAt: "2025-01-01T00:00:00.000Z",
+            },
+          ],
+        },
+      });
+    });
+
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
+  });
+
+  it("ignores an unavailable aggregate job during initial restoration", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({}, 503));
+    const { unmount } = render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith("/api/refresh-jobs", expect.anything()),
+    );
+    unmount();
+
+    expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
   it("follows the aggregate job returned by a single-source busy response", async () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -522,6 +745,34 @@ describe("FetchButton", () => {
     expect(screen.queryByRole("button", { name: "ニュースを取得してスコアリング" })).toBeNull();
     expect(fetchSpy.mock.calls.some(([url]) => url === "/api/refresh-jobs/job-busy")).toBe(true);
     expect(fetchSpy.mock.calls.filter(([url]) => url === "/api/fetch-news")).toHaveLength(1);
+  });
+
+  it.each([
+    ["enqueue_unknown", "開始状況を確認中..."],
+    ["queued", "更新を準備中..."],
+    ["partial", "一部のソースでエラーがありました"],
+    ["failed", "総合更新に失敗しました"],
+  ])("shows the correct status label for %s", async (status, label) => {
+    const job = {
+      jobId: `job-${status}`,
+      status,
+      revision: 1,
+      currentSourceId: null,
+      errorCode: null,
+      sources: [],
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (input === "/api/refresh-jobs") return jsonResponse({ job });
+      return jsonResponse({ job });
+    });
+
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="all" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    expect(await screen.findByText(label)).toBeTruthy();
   });
 
   it("calls onSourceChange when source is changed", async () => {
@@ -959,6 +1210,152 @@ describe("FetchButton", () => {
     expect(
       screen.getByRole("button", { name: "ニュースを取得してスコアリング" }),
     ).toBeInTheDocument();
+  });
+
+  it("reports a busy single-source slot when its status has no job to join", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      input === "/api/fetch-news"
+        ? jsonResponse({ error: "busy" }, 409)
+        : jsonResponse({ job: null }),
+    );
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="zenn" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "ニュースを取得してスコアリング" }));
+
+    expect(
+      await screen.findByText("別の更新処理が実行中です。完了後に再度お試しください。"),
+    ).toBeTruthy();
+  });
+
+  it("handles a non-JSON busy response without joining a job", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("not json", { status: 409 }));
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="zenn" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "ニュースを取得してスコアリング" }));
+
+    expect(
+      await screen.findByText("別の更新処理が実行中です。完了後に再度お試しください。"),
+    ).toBeTruthy();
+  });
+
+  it("skips blank NDJSON lines and handles a final result without a newline", async () => {
+    const user = userEvent.setup();
+    const result = JSON.stringify({
+      type: "result",
+      ok: true,
+      results: [{ fetched: 1, saved: 1, errors: [] }],
+      cacheInvalidationToken: "final-token",
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(`\n${result}`, {
+        headers: { "Content-Type": "application/x-ndjson" },
+      }),
+    );
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="zenn" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "ニュースを取得してスコアリング" }));
+
+    expect(await screen.findByText("1件 スコアリング完了")).toBeTruthy();
+    expect(mockInvalidateArticlesAfterFetch).toHaveBeenCalledWith("final-token");
+  });
+
+  it.each([
+    ["an unknown event type", JSON.stringify({ type: "unexpected" })],
+    ["an event without a type", JSON.stringify({ payload: true })],
+  ])("rejects NDJSON containing %s", async (_description, event) => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(`${event}\n`, {
+        headers: { "Content-Type": "application/x-ndjson" },
+      }),
+    );
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="zenn" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "ニュースを取得してスコアリング" }));
+
+    expect(await screen.findByText("通信エラーが発生しました")).toBeTruthy();
+  });
+
+  it("rejects a successful response whose result totals overflow", async () => {
+    const user = userEvent.setup();
+    const line = JSON.stringify({
+      type: "result",
+      ok: true,
+      results: [
+        { fetched: Number.MAX_VALUE, saved: Number.MAX_VALUE, errors: [] },
+        { fetched: Number.MAX_VALUE, saved: Number.MAX_VALUE, errors: [] },
+      ],
+      cacheInvalidationToken: "unused-token",
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(line, {
+        headers: { "Content-Type": "application/x-ndjson" },
+      }),
+    );
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="zenn" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "ニュースを取得してスコアリング" }));
+
+    expect(await screen.findByText("ニュース取得に失敗しました")).toBeTruthy();
+    expect(mockInvalidateArticlesAfterFetch).not.toHaveBeenCalled();
+  });
+
+  it("reports a successful stream without an invalidation token", async () => {
+    const user = userEvent.setup();
+    const body = new TextEncoder().encode(
+      `${JSON.stringify({ type: "progress", stage: "scoring", scoring: { completed: 1, total: 1, failed: 0 } })}\n${JSON.stringify({ type: "result", ok: true, results: [{ fetched: 1, saved: 1, errors: [] }] })}`,
+    );
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(body, { headers: { "Content-Type": "application/x-ndjson" } }),
+    );
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="zenn" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "ニュースを取得してスコアリング" }));
+
+    expect(
+      await screen.findByText("一覧の更新を確認できませんでした。ページを再読み込みしてください。"),
+    ).toBeTruthy();
+    expect(mockInvalidateArticlesAfterFetch).not.toHaveBeenCalled();
+  });
+
+  it("shows a communication error when the response has no progress stream", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
+    render(
+      <RefreshProvider>
+        <FetchButton selectedSource="zenn" onSourceChange={mockOnSourceChange} />
+      </RefreshProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "ニュースを取得してスコアリング" }));
+
+    expect(await screen.findByText("通信エラーが発生しました")).toBeTruthy();
   });
 
   it("accepts a result without saved and refreshes", async () => {

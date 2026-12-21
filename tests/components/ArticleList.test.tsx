@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "../lib/test-utils";
+import { render, screen, fireEvent, act } from "../lib/test-utils";
 import { ArticleList, type ArticleListRow as Article } from "@/components/article/article-list";
 import "@testing-library/jest-dom/vitest";
 
@@ -46,6 +46,7 @@ describe("ArticleList", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("renders a list of articles with title, source, score, and summary", () => {
@@ -114,5 +115,64 @@ describe("ArticleList", () => {
     const { container } = render(<ArticleList articles={mockArticles} isLoading={true} />);
     const list = container.querySelector("ul");
     expect(list).toHaveClass("opacity-60", "pointer-events-none");
+  });
+
+  it("clears the favorite confirmation after its display period", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ favorited: true }), { status: 200 })),
+    );
+    render(<ArticleList articles={mockArticles} />);
+
+    const source = screen.getByText("Zenn");
+    for (let tap = 0; tap < 5; tap++) fireEvent.pointerDown(source);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("お気に入りに登録しました");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("handles pointer up without a swipe start and clears a cancelled swipe", () => {
+    render(<ArticleList articles={mockArticles} />);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const title = screen.getByRole("link", { name: "テスト記事 1" }).closest("h3");
+    expect(title).toBeTruthy();
+
+    fireEvent.pointerUp(title!, { pointerId: 1, clientX: 30, clientY: 10 });
+    fireEvent.pointerDown(title!, { pointerId: 1, clientX: 30, clientY: 10 });
+    fireEvent.pointerCancel(title!, { pointerId: 1 });
+    fireEvent.pointerUp(title!, { pointerId: 1, clientX: 0, clientY: 10 });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("shows an error when the favorite endpoint returns an invalid response", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
+    render(<ArticleList articles={mockArticles} />);
+
+    for (let tap = 0; tap < 5; tap++) fireEvent.pointerDown(screen.getByText("Zenn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("サーバーからの応答が不正です");
+  });
+
+  it("shows an error when the not-for-me endpoint returns an invalid response", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
+    render(<ArticleList articles={mockArticles} />);
+    const title = screen.getByRole("link", { name: "テスト記事 1" }).closest("h3");
+    expect(title).toBeTruthy();
+
+    for (let swipe = 0; swipe < 5; swipe++) {
+      fireEvent.pointerDown(title!, { pointerId: swipe + 1, clientX: 100, clientY: 10 });
+      fireEvent.pointerUp(title!, { pointerId: swipe + 1, clientX: 40, clientY: 10 });
+    }
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("サーバーからの応答が不正です");
   });
 });

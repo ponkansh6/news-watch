@@ -92,5 +92,14 @@ describe("pipeline/maintenance", () => {
       await gcStaleArticles();
       expect(deleteStaleLowScored).toHaveBeenCalledTimes(1);
     });
+
+    it("logs cleanup errors without interrupting the fetch pipeline", async () => {
+      const error = new Error("database unavailable");
+      vi.mocked(deleteStaleLowScored).mockRejectedValueOnce(error);
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      await expect(gcStaleArticles()).resolves.toBeUndefined();
+      expect(log).toHaveBeenCalledWith("[fetch-news] GC stale articles failed:", error);
+    });
   });
 });

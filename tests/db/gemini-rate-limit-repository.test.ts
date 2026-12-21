@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
@@ -22,6 +22,62 @@ afterEach(async () => {
 });
 
 describe("Gemini rate-limit repository", () => {
+  test("returns no recovery metadata and an empty window when nothing is stored", async () => {
+    expect(await getGeminiRateOwnerStatus()).toBeNull();
+    expect(await getGeminiRateWindow()).toEqual({ recentAttempts: 0, retryAfterMs: 0 });
+  });
+
+  test("treats a missing aggregate row as an empty rate window", async () => {
+    const execute = vi.spyOn(db.$client, "execute").mockResolvedValue({ rows: [] } as never);
+    try {
+      await expect(getGeminiRateWindow()).resolves.toEqual({ recentAttempts: 0, retryAfterMs: 0 });
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  test("uses a full-window retry when a saturated query has no oldest attempt timestamp", async () => {
+    const batch = vi.spyOn(db.$client, "batch").mockImplementation((async (
+      rawStatements: unknown,
+    ) => {
+      const statements = rawStatements as Array<{ args: unknown[] }>;
+      const claim = statements[4]!;
+      const results: Array<{ rows: Array<Record<string, unknown>>; rowsAffected: number }> =
+        Array.from({ length: 7 }, () => ({ rows: [], rowsAffected: 0 }));
+      results[6] = {
+        rows: [
+          {
+            owner_id: claim.args[0],
+            owner_token_hash: claim.args[1],
+            lease_kind: "unknown",
+            deployment_id: null,
+            recovery_after: null,
+            recovery_julian: null,
+            now_julian: 2_460_000,
+            recent_count: 15,
+            oldest_julian: null,
+            latest_julian: null,
+            unbounded_inflight: 0,
+          },
+        ],
+        rowsAffected: 0,
+      };
+      return results as never;
+    }) as never);
+    const execute = vi
+      .spyOn(db.$client, "execute")
+      .mockResolvedValue({ rows: [], rowsAffected: 1 } as never);
+    try {
+      await expect(claimGeminiAttempt()).resolves.toMatchObject({
+        kind: "rate-limited",
+        retryAfterMs: 60_000,
+      });
+    } finally {
+      batch.mockRestore();
+      execute.mockRestore();
+    }
+  });
+
   test("serializes admission while allowing overlapping attempts after each cadence slot", async () => {
     const evidence = { kind: "workflow-step-300-v1" as const, deploymentId: "test-deployment" };
     const claims = await Promise.all(
@@ -121,6 +177,21 @@ describe("Gemini rate-limit repository", () => {
       },
     });
     expect(JSON.stringify(status)).not.toContain(claim.owner.ownerToken);
+  });
+
+  test("reports a slot owner before an attempt starts and releases an unstarted fenced owner", async () => {
+    const claim = await claimGeminiAttempt();
+    expect(claim.kind).toBe("claimed");
+    if (claim.kind !== "claimed") throw new Error("expected an admitted attempt");
+
+    await expect(getGeminiRateOwnerStatus()).resolves.toEqual({
+      ownerId: claim.owner.ownerId,
+      acquiredAt: expect.any(String),
+      attempt: null,
+    });
+    await expect(releaseFencedGeminiOwner(claim.owner.ownerId)).resolves.toBe(true);
+    const [slot] = await db.select().from(geminiRequestSlot);
+    expect(slot?.ownerId).toBeNull();
   });
 
   test("does not automatically recover an owner without a deployment lease", async () => {
@@ -272,5 +343,63 @@ describe("Gemini rate-limit repository", () => {
     expect(leaseSeconds).toBeLessThan(120.02);
 
     expect((await claimGeminiAttempt()).kind).toBe("rate-limited");
+  });
+
+  test("releases a new slot when an unbounded in-flight attempt still exists", async () => {
+    const first = await claimGeminiAttempt();
+    expect(first.kind).toBe("claimed");
+    if (first.kind !== "claimed") throw new Error("expected first admission");
+    await beginGeminiAttempt(first.owner);
+
+    const next = await claimGeminiAttempt();
+    expect(next).toEqual({ kind: "busy", recoverable: false });
+    const [slot] = await db.select().from(geminiRequestSlot);
+    expect(slot?.ownerId).toBeNull();
+  });
+
+  test("fails closed if an unbounded in-flight attempt prevents releasing the slot", async () => {
+    const first = await claimGeminiAttempt();
+    expect(first.kind).toBe("claimed");
+    if (first.kind !== "claimed") throw new Error("expected first admission");
+    await beginGeminiAttempt(first.owner);
+
+    const execute = vi.spyOn(db.$client, "execute").mockResolvedValue({
+      rows: [],
+      rowsAffected: 0,
+    } as never);
+    try {
+      await expect(claimGeminiAttempt()).rejects.toThrow("failed_to_release_unbounded_gemini_slot");
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  test("fails closed if a rate-limited claim cannot release its slot", async () => {
+    const first = await claimGeminiAttempt();
+    expect(first.kind).toBe("claimed");
+    if (first.kind !== "claimed") throw new Error("expected first admission");
+    const attemptId = await beginGeminiAttempt(first.owner);
+    await completeGeminiAttempt(first.owner, attemptId, "succeeded");
+
+    const execute = vi.spyOn(db.$client, "execute").mockResolvedValue({
+      rows: [],
+      rowsAffected: 0,
+    } as never);
+    try {
+      await expect(claimGeminiAttempt()).rejects.toThrow(
+        "failed_to_release_rate_limited_gemini_slot",
+      );
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  test("rejects starting an attempt after its slot ownership has changed", async () => {
+    await expect(
+      beginGeminiAttempt(
+        { ownerId: "stale-owner", ownerToken: "stale-token" },
+        "00000000-0000-4000-8000-000000000001",
+      ),
+    ).rejects.toThrow("gemini_attempt_owner_not_held");
   });
 });

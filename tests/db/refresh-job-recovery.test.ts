@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
@@ -45,6 +45,27 @@ afterEach(async () => {
 });
 
 describe("refresh job recovery repository", () => {
+  test("reports missing, active, and invalid snapshot states without releasing ownership", async () => {
+    await expect(reconcileTerminalRefreshJob("missing-job", "run", "failed")).resolves.toEqual({
+      kind: "not_found",
+    });
+
+    const job = await heldJob();
+    await expect(
+      reconcileTerminalRefreshJob(job.jobId, "different-run", "completed"),
+    ).resolves.toEqual({
+      kind: "wrong_state",
+    });
+
+    await db.update(refreshJobs).set({ sourceIds: "{" }).where(eq(refreshJobs.id, job.jobId));
+    await expect(reconcileTerminalRefreshJob(job.jobId, job.runId, "completed")).resolves.toEqual({
+      kind: "unsafe_checkpoint",
+    });
+    expect(
+      (await db.select().from(refreshJobSlot).where(eq(refreshJobSlot.id, 1)))[0]?.ownerId,
+    ).toBe(job.jobId);
+  });
+
   test("does not call a failed workflow completed when all source checkpoints are invalidated", async () => {
     const job = await heldJob();
     await markAllSourcesInvalidated(job.jobId);
@@ -64,6 +85,86 @@ describe("refresh job recovery repository", () => {
     const result = await reconcileTerminalRefreshJob(job.jobId, job.runId, "completed");
 
     expect(result).toMatchObject({ kind: "reconciled", status: "completed" });
+  });
+
+  test("retries an atomic reconciliation batch after a SQLite lock conflict", async () => {
+    const job = await heldJob();
+    await markAllSourcesInvalidated(job.jobId);
+    const originalClient = db.$client;
+    const originalBatch = originalClient.batch.bind(originalClient);
+    let attempts = 0;
+    const retryingClient = new Proxy(originalClient, {
+      get(target, property, receiver) {
+        if (property === "batch") {
+          return async (...args: Parameters<typeof originalClient.batch>) => {
+            attempts++;
+            if (attempts === 1) {
+              throw Object.assign(new Error("database locked"), { code: "SQLITE_BUSY" });
+            }
+            return originalBatch(...args);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const retryingDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        return property === "$client" ? retryingClient : Reflect.get(target, property, receiver);
+      },
+    });
+
+    await expect(
+      reconcileTerminalRefreshJob(job.jobId, job.runId, "completed", undefined, retryingDatabase),
+    ).resolves.toMatchObject({ kind: "reconciled", status: "completed" });
+    expect(attempts).toBe(2);
+  });
+
+  test("retries an atomic reconciliation batch after SQLITE_LOCKED", async () => {
+    const job = await heldJob();
+    await markAllSourcesInvalidated(job.jobId);
+    const originalClient = db.$client;
+    const originalBatch = originalClient.batch.bind(originalClient);
+    let attempts = 0;
+    const retryingClient = new Proxy(originalClient, {
+      get(target, property, receiver) {
+        if (property === "batch") {
+          return async (...args: Parameters<typeof originalClient.batch>) => {
+            attempts++;
+            if (attempts === 1) {
+              throw Object.assign(new Error("database locked"), { code: "SQLITE_LOCKED" });
+            }
+            return originalBatch(...args);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const retryingDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        return property === "$client" ? retryingClient : Reflect.get(target, property, receiver);
+      },
+    });
+
+    await expect(
+      reconcileTerminalRefreshJob(job.jobId, job.runId, "completed", undefined, retryingDatabase),
+    ).resolves.toMatchObject({ kind: "reconciled", status: "completed" });
+    expect(attempts).toBe(2);
+  });
+
+  test("does not retry an Error without an explicit SQLite conflict code", async () => {
+    const job = await heldJob();
+    await markAllSourcesInvalidated(job.jobId);
+    const failure = new Error("database operation failed");
+    const batch = vi.spyOn(db.$client, "batch").mockRejectedValue(failure);
+
+    try {
+      await expect(reconcileTerminalRefreshJob(job.jobId, job.runId, "completed")).rejects.toBe(
+        failure,
+      );
+      expect(batch).toHaveBeenCalledTimes(1);
+    } finally {
+      batch.mockRestore();
+    }
   });
 
   test("uses the reconciliation CAS across independent database connections", async () => {
@@ -97,6 +198,66 @@ describe("refresh job recovery repository", () => {
       ).toBeNull();
     } finally {
       await Promise.all([clientA.close(), clientB.close()]);
+    }
+  });
+
+  test("reports changed when the atomic reconciliation slot release loses its fence", async () => {
+    const job = await heldJob();
+    await markAllSourcesInvalidated(job.jobId);
+    const batch = vi
+      .spyOn(db.$client, "batch")
+      .mockResolvedValue([
+        { rowsAffected: 0 },
+        { rowsAffected: 0 },
+        { rowsAffected: 1 },
+        { rowsAffected: 0 },
+      ] as never);
+    try {
+      await expect(reconcileTerminalRefreshJob(job.jobId, job.runId, "completed")).resolves.toEqual(
+        { kind: "changed" },
+      );
+    } finally {
+      batch.mockRestore();
+    }
+  });
+
+  test("reports changed when terminal job update returns no affected-row count", async () => {
+    const job = await heldJob();
+    await markAllSourcesInvalidated(job.jobId);
+    const batch = vi
+      .spyOn(db.$client, "batch")
+      .mockResolvedValue([
+        { rowsAffected: 0 },
+        { rowsAffected: 0 },
+        {},
+        { rowsAffected: 1 },
+      ] as never);
+    try {
+      await expect(reconcileTerminalRefreshJob(job.jobId, job.runId, "completed")).resolves.toEqual(
+        { kind: "changed" },
+      );
+    } finally {
+      batch.mockRestore();
+    }
+  });
+
+  test("reports changed when slot release returns no affected-row count", async () => {
+    const job = await heldJob();
+    await markAllSourcesInvalidated(job.jobId);
+    const batch = vi
+      .spyOn(db.$client, "batch")
+      .mockResolvedValue([
+        { rowsAffected: 0 },
+        { rowsAffected: 0 },
+        { rowsAffected: 1 },
+        {},
+      ] as never);
+    try {
+      await expect(reconcileTerminalRefreshJob(job.jobId, job.runId, "completed")).resolves.toEqual(
+        { kind: "changed" },
+      );
+    } finally {
+      batch.mockRestore();
     }
   });
 

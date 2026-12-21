@@ -56,6 +56,43 @@ describe("automatic refresh job recovery", () => {
     expect(mocks.reconcile).not.toHaveBeenCalled();
   });
 
+  test("fails closed when there is no aggregate owner or the job is not held", async () => {
+    mocks.getActiveRefreshSlot.mockResolvedValue({ ownerKind: "single", ownerId: "single:1" });
+    await expect(tryRecoverActiveRefreshJob()).resolves.toBe(false);
+    mocks.getActiveRefreshSlot.mockResolvedValue({ ownerKind: "job", ownerId: job.id });
+    mocks.getOwnedRefreshJob.mockResolvedValue({ ...job, status: "running" });
+    await expect(tryRecoverActiveRefreshJob()).resolves.toBe(false);
+    expect(mocks.getRun).not.toHaveBeenCalled();
+  });
+
+  test("fails closed when Workflow lookup or status retrieval throws", async () => {
+    mocks.getRun.mockImplementation(() => {
+      throw new Error("lookup failed");
+    });
+    await expect(tryRecoverActiveRefreshJob()).resolves.toBe(false);
+    mocks.getRun.mockReturnValue({
+      exists: Promise.resolve(true),
+      get status() {
+        return Promise.reject(new Error("status failed"));
+      },
+    });
+    await expect(tryRecoverActiveRefreshJob()).resolves.toBe(false);
+    expect(mocks.reconcile).not.toHaveBeenCalled();
+  });
+
+  test("does not recover a terminal run with no safe source checkpoints", async () => {
+    mocks.getRefreshJobSources.mockResolvedValue([]);
+    await expect(tryRecoverActiveRefreshJob()).resolves.toBe(false);
+    mocks.getRefreshJobSources.mockResolvedValue([{ sourceId: "zenn", status: "other" }]);
+    await expect(tryRecoverActiveRefreshJob()).resolves.toBe(false);
+    expect(mocks.reconcile).not.toHaveBeenCalled();
+  });
+
+  test("returns false when repository reconciliation rejects the recovery", async () => {
+    mocks.reconcile.mockResolvedValue({ kind: "changed" });
+    await expect(tryRecoverActiveRefreshJob()).resolves.toBe(false);
+  });
+
   test.each(["executing", "unknown"] as const)(
     "fails closed when a source checkpoint is %s",
     async (status) => {

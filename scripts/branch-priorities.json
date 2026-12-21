@@ -1,0 +1,460 @@
+{
+  "src/app/actions.ts": {
+    "default": "medium"
+  },
+  "src/app/api/favorites/analyze/route.ts": {
+    "default": "high"
+  },
+  "src/app/api/favorites/analyze/schema.ts": {
+    "default": "high"
+  },
+  "src/app/api/favorites/route.ts": {
+    "default": "high"
+  },
+  "src/app/api/favorites/toggle/route.ts": {
+    "default": "high"
+  },
+  "src/app/api/favorites/toggle/schema.ts": {
+    "default": "high"
+  },
+  "src/app/api/fetch-news/pipeline/maintenance.ts": {
+    "default": "high"
+  },
+  "src/app/api/fetch-news/pipeline/select.ts": {
+    "default": "high"
+  },
+  "src/app/api/fetch-news/route.ts": {
+    "default": "high",
+    "overrides": [
+      {
+        "from": 73,
+        "to": 78,
+        "priority": "medium",
+        "reason": "実行中ジョブの識別情報をbusy応答に付加する"
+      }
+    ]
+  },
+  "src/app/api/fetch-news/schema.ts": {
+    "default": "high"
+  },
+  "src/app/api/not-for-me/toggle/route.ts": {
+    "default": "high"
+  },
+  "src/app/api/not-for-me/toggle/schema.ts": {
+    "default": "high"
+  },
+  "src/app/api/refresh-jobs/[jobId]/reconcile/route.ts": {
+    "default": "high"
+  },
+  "src/app/api/refresh-jobs/[jobId]/route.ts": {
+    "default": "high"
+  },
+  "src/app/api/refresh-jobs/route.ts": {
+    "default": "high",
+    "overrides": [
+      {
+        "from": 99,
+        "to": 99,
+        "priority": "medium",
+        "reason": "省略された一覧条件の既定値は通常の一覧表示に関する分岐"
+      }
+    ]
+  },
+  "src/app/bookmarks/page.tsx": {
+    "default": "low"
+  },
+  "src/app/error.tsx": {
+    "default": "low"
+  },
+  "src/app/fetch-button.tsx": {
+    "default": "medium"
+  },
+  "src/app/layout.tsx": {
+    "default": "low"
+  },
+  "src/app/page.tsx": {
+    "default": "low"
+  },
+  "src/app/refresh-context.tsx": {
+    "default": "medium"
+  },
+  "src/app/refresh-response.ts": {
+    "default": "medium"
+  },
+  "src/app/use-aggregate-refresh.ts": {
+    "default": "medium"
+  },
+  "src/app/use-single-refresh.ts": {
+    "default": "medium"
+  },
+  "src/components/article/article-card.tsx": {
+    "default": "medium",
+    "overrides": [
+      {
+        "from": 72,
+        "to": 73,
+        "priority": "low",
+        "reason": "スコア色バーの見た目を決める補助表示"
+      }
+    ]
+  },
+  "src/components/article/article-list.tsx": {
+    "default": "medium"
+  },
+  "src/components/layout/app-header.tsx": {
+    "default": "low"
+  },
+  "src/components/layout/app-nav.tsx": {
+    "default": "low"
+  },
+  "src/components/layout/page-shell.tsx": {
+    "default": "low"
+  },
+  "src/components/news/fetch-action.tsx": {
+    "default": "medium"
+  },
+  "src/components/news/fetch-result.tsx": {
+    "default": "low"
+  },
+  "src/components/news/news-section.tsx": {
+    "default": "low"
+  },
+  "src/components/news/source-filter.tsx": {
+    "default": "medium",
+    "overrides": [
+      {
+        "from": 50,
+        "to": 54,
+        "priority": "low",
+        "reason": "処理中インジケーターの補助表示"
+      }
+    ]
+  },
+  "src/components/ui/button.tsx": {
+    "default": "low"
+  },
+  "src/components/ui/card.tsx": {
+    "default": "low"
+  },
+  "src/components/ui/tooltip.tsx": {
+    "default": "low"
+  },
+  "src/lib/api/create-toggle-route-handler.ts": {
+    "default": "medium"
+  },
+  "src/lib/cache-invalidation-token.ts": {
+    "default": "medium"
+  },
+  "src/lib/config.ts": {
+    "default": "medium"
+  },
+  "src/lib/constants.ts": {
+    "default": "medium"
+  },
+  "src/lib/db/index.ts": {
+    "default": "high"
+  },
+  "src/lib/db/query/article-queries.ts": {
+    "default": "high"
+  },
+  "src/lib/db/query/preference-queries.ts": {
+    "default": "high"
+  },
+  "src/lib/db/repository/article-repository.ts": {
+    "default": "high"
+  },
+  "src/lib/db/repository/favorite-repository.ts": {
+    "default": "high"
+  },
+  "src/lib/db/repository/gemini-rate-limit-repository.ts": {
+    "default": "high"
+  },
+  "src/lib/db/repository/not-for-me-repository.ts": {
+    "default": "high"
+  },
+  "src/lib/db/repository/preference-repository.ts": {
+    "default": "high"
+  },
+  "src/lib/db/repository/refresh-batch-repository.ts": {
+    "default": "high",
+    "overrides": [
+      {
+        "from": 407,
+        "to": 407,
+        "priority": "medium",
+        "reason": "省略可能なバッチ値の既定処理"
+      }
+    ]
+  },
+  "src/lib/db/repository/refresh-candidate-repository.ts": {
+    "default": "high",
+    "overrides": [
+      {
+        "from": 63,
+        "to": 63,
+        "priority": "medium",
+        "reason": "ordinal 欠落時の並び順fallback"
+      },
+      {
+        "from": 94,
+        "to": 98,
+        "priority": "medium",
+        "reason": "集計値欠落時の表示用0件fallback"
+      },
+      {
+        "from": 120,
+        "to": 120,
+        "priority": "medium",
+        "reason": "未発見候補の末尾配置"
+      },
+      {
+        "from": 282,
+        "to": 295,
+        "priority": "medium",
+        "reason": "代表sourceの選択は候補内容の組み立てに関する分岐"
+      }
+    ]
+  },
+  "src/lib/db/repository/refresh-job-recovery.ts": {
+    "default": "high"
+  },
+  "src/lib/db/repository/refresh-job-repository.ts": {
+    "default": "high",
+    "overrides": [
+      {
+        "from": 392,
+        "to": 392,
+        "priority": "medium",
+        "reason": "省略可能なジョブ検索条件の分岐"
+      }
+    ]
+  },
+  "src/lib/db/repository/refresh-repository-utils.ts": {
+    "default": "high",
+    "overrides": [
+      {
+        "from": 28,
+        "to": 30,
+        "priority": "medium",
+        "reason": "欠落値の正規化fallback"
+      }
+    ]
+  },
+  "src/lib/db/repository/refresh-source-repository.ts": {
+    "default": "high"
+  },
+  "src/lib/db/schema.ts": {
+    "default": "high"
+  },
+  "src/lib/llm/batch.ts": {
+    "default": "medium"
+  },
+  "src/lib/llm/client.ts": {
+    "default": "medium"
+  },
+  "src/lib/llm/index.ts": {
+    "default": "medium"
+  },
+  "src/lib/llm/parser.ts": {
+    "default": "medium"
+  },
+  "src/lib/llm/preference.ts": {
+    "default": "medium"
+  },
+  "src/lib/llm/prompts.ts": {
+    "default": "medium"
+  },
+  "src/lib/llm/schemas.ts": {
+    "default": "medium"
+  },
+  "src/lib/llm/single.ts": {
+    "default": "medium"
+  },
+  "src/lib/news/api-auth.ts": {
+    "default": "high"
+  },
+  "src/lib/news/base/atom-parser.ts": {
+    "default": "medium"
+  },
+  "src/lib/news/base/entity-decoder.ts": {
+    "default": "medium"
+  },
+  "src/lib/news/base/rdf-parser.ts": {
+    "default": "medium"
+  },
+  "src/lib/news/base/rss-fetcher.ts": {
+    "default": "medium"
+  },
+  "src/lib/news/base/rss2-parser.ts": {
+    "default": "medium"
+  },
+  "src/lib/news/feeds.ts": {
+    "default": "medium"
+  },
+  "src/lib/news/fetch-service.ts": {
+    "default": "medium"
+  },
+  "src/lib/news/registry.ts": {
+    "default": "medium",
+    "overrides": [
+      {
+        "from": 47,
+        "to": 47,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 50,
+        "to": 50,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 67,
+        "to": 67,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 70,
+        "to": 70,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 85,
+        "to": 85,
+        "priority": "medium",
+        "reason": "記事URL欠落時の代替値で記事の参照性に関わる"
+      },
+      {
+        "from": 87,
+        "to": 87,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 90,
+        "to": 90,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 107,
+        "to": 107,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 127,
+        "to": 127,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 147,
+        "to": 147,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 150,
+        "to": 150,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 167,
+        "to": 167,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 170,
+        "to": 170,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 187,
+        "to": 187,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 190,
+        "to": 190,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 207,
+        "to": 207,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      },
+      {
+        "from": 210,
+        "to": 210,
+        "priority": "low",
+        "reason": "日時または著者が欠落した際の補助メタデータfallback"
+      }
+    ]
+  },
+  "src/lib/refresh-job-auto-recovery.ts": {
+    "default": "high"
+  },
+  "src/lib/score-pipeline.ts": {
+    "default": "medium"
+  },
+  "src/lib/scoring-signature.ts": {
+    "default": "medium"
+  },
+  "src/lib/scoring.ts": {
+    "default": "medium"
+  },
+  "src/lib/serializable.ts": {
+    "default": "medium"
+  },
+  "src/lib/sources.ts": {
+    "default": "medium"
+  },
+  "src/lib/types.ts": {
+    "default": "medium"
+  },
+  "src/lib/ui/score.ts": {
+    "default": "medium"
+  },
+  "src/lib/utils.ts": {
+    "default": "medium"
+  },
+  "src/proxy.ts": {
+    "default": "high"
+  },
+  "src/workflows/aggregate-refresh-steps.ts": {
+    "default": "high"
+  },
+  "src/workflows/aggregate-refresh.ts": {
+    "default": "high",
+    "overrides": [
+      {
+        "from": 37,
+        "to": 39,
+        "priority": "low",
+        "reason": "エラーコードの整形はログ・診断情報を短くする処理"
+      },
+      {
+        "from": 113,
+        "to": 113,
+        "priority": "medium",
+        "reason": "source結果数の既定値"
+      },
+      {
+        "from": 371,
+        "to": 372,
+        "priority": "medium",
+        "reason": "部分失敗時の最終ステータス選択"
+      }
+    ]
+  }
+}

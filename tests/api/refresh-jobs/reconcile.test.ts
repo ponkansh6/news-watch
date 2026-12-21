@@ -78,6 +78,15 @@ describe("POST /api/refresh-jobs/[jobId]/reconcile", () => {
     expect(mocks.reconcile).not.toHaveBeenCalled();
   });
 
+  test("returns not found when the job does not exist", async () => {
+    mocks.getJob.mockResolvedValue(null);
+
+    const response = await POST(request(), context);
+
+    expect(response.status).toBe(404);
+    expect(mocks.getRun).not.toHaveBeenCalled();
+  });
+
   test("does not release a job while its run is running or unverifiable", async () => {
     mocks.getRun.mockReturnValue({
       exists: Promise.resolve(true),
@@ -149,5 +158,16 @@ describe("POST /api/refresh-jobs/[jobId]/reconcile", () => {
     expect(response.status).toBe(200);
     expect(mocks.revalidateTag).not.toHaveBeenCalled();
     expect(mocks.reconcile).toHaveBeenCalledWith("job-1", "wrun-1", "failed");
+  });
+
+  test("reports a conflict when the repository cannot reconcile the terminal run", async () => {
+    mocks.reconcile.mockResolvedValue({ kind: "changed" });
+
+    const response = await POST(request(), context);
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "Refresh state changed or is unsafe to reconcile",
+    });
   });
 });

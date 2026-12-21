@@ -19,7 +19,7 @@ Husky + lint-staged により pre-commit / pre-push フックが強制実行さ�
 
 1. **`scripts/check-spec-refs.sh`** — spec.md 内の `src/` / `tests/` ファイル参照の実在検証。腐敗した参照があると失敗 → spec.md の参照と実パスを同期する。
 2. **`pnpm exec vitest run tests/db/schema-consistency.test.ts`** — ローカル in-memory DB でのスキーマ整合性 → `src/lib/db/schema.ts` とマイグレーション / テストを同期する。
-3. **カバレッジ段階検証**（`src/` 変更時のみ・約30秒）— spec.md §7.1 のティア別目標（Tier 1: 95% 〜 Tier 6: 65%）達成を検証 → 未達モジュールにテスト追加。ローカル検証: `pnpm exec vitest run --coverage && node scripts/check-coverage-tiers.mjs`
+3. **カバレッジ検証**（`src/`、テスト、分類manifest、カバレッジ設定変更時）— spec.md §7.1 の高重要度100%（ファイルごと）、低重要度合算75%を検証。原則は高重要度とする。停止時の利用者体験への影響が小さいものだけを低重要度に分類する。対象は補助表示、一般利用者のニュース閲覧・更新を妨げない内部DB閲覧画面、他の取得元の更新が続く個別ニュース取得元専用処理、ブックマークの閲覧・保存を妨げない任意の傾向分析操作などに限る。共通RSS/Atom解析、取得元レジストリ、取得全体の制御は高とする。SDK生成Workflowと型宣言以外のsrc内JS/TSファイルは、計測除外も含め高・低のいずれかに明示登録する。ローカル検証: `pnpm exec vitest run --coverage && node scripts/check-coverage-tiers.mjs`
 4. **本番スキーマ drift 検出**（`.env.local` に Turso 認証がある場合のみ）— `scripts/check-prod-schema.sh` が本番 Turso DB と `schema.ts` を比較する。`drizzle-kit push` はローカル schema にない既存テーブルを削除候補にするため使用禁止。接続先を確認し、`pnpm run db:generate` で作成した SQL migration をレビューしてから、履歴が一致する DB は `pnpm run db:migrate` で適用する。別履歴の DB には `pnpm run db:apply-additive -- <journal-migration-tag>` でレビュー済みの追加 migration 1件だけを原子的に適用できる。このコマンドは共有 migration ledger を変更しないため、通常の `db:migrate` は履歴を照合するまで拒否される場合がある。どちらも `CREATE TABLE` / `ALTER TABLE ... ADD COLUMN` / `CREATE INDEX` 以外は拒否する。
 
 ### pre-commit の実行内容

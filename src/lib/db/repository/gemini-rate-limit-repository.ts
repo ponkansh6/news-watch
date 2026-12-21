@@ -256,10 +256,13 @@ export async function claimGeminiAttempt(
         86_400_000;
   return {
     kind: "rate-limited",
-    retryAfterMs: Math.max(
-      1,
-      Math.ceil(recentCount >= ATTEMPT_LIMIT ? windowWaitMs : cadenceWaitMs),
-    ),
+    // SQLite's Julian-day values are floating point. At the five-second
+    // boundary their subtraction can round up by a millisecond, producing
+    // 5001ms even though no more than five seconds remain.
+    retryAfterMs:
+      recentCount >= ATTEMPT_LIMIT
+        ? Math.max(1, Math.ceil(windowWaitMs))
+        : Math.min(START_INTERVAL_MS, Math.max(1, Math.ceil(cadenceWaitMs))),
   };
 }
 

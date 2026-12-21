@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { ArticleCard } from "@/components/article/article-card";
 import "@testing-library/jest-dom/vitest";
@@ -60,5 +60,24 @@ describe("ArticleCard", () => {
     // When date parsing fails, formatDate catches the error and returns the original string
     const timeElement = screen.getByTitle("not-a-date");
     expect(timeElement).toBeInTheDocument();
+  });
+
+  it("falls back to the raw date when locale formatting throws", () => {
+    vi.spyOn(Date.prototype, "toLocaleDateString").mockImplementation(() => {
+      throw new Error("locale unavailable");
+    });
+
+    render(
+      <ArticleCard
+        id={4}
+        title="日付表示の予備経路"
+        url="https://example.com"
+        source="Test"
+        publishedAt="2026-03-30T00:00:00Z"
+      />,
+    );
+
+    vi.restoreAllMocks();
+    expect(screen.getByTitle("2026-03-30T00:00:00Z")).toHaveTextContent("2026-03-30T00:00:00Z");
   });
 });

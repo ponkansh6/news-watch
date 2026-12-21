@@ -158,6 +158,28 @@ describe("POST /api/fetch-news", () => {
     );
   });
 
+  test("passes concrete deployment lease evidence when Vercel supplies a deployment ID", async () => {
+    vi.stubEnv("CRON_SECRET", "test-secret");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "deployment-123");
+
+    const response = await POST(
+      new NextRequest("http://localhost/api/fetch-news", {
+        method: "POST",
+        body: JSON.stringify({ source: "zenn" }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer test-secret",
+        },
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(refreshMocks.claimSingleRefresh).toHaveBeenCalledWith({
+      kind: "request-60-v1",
+      deploymentId: "deployment-123",
+    });
+  });
+
   test("returns a structured JSON conflict when an aggregate job owns the refresh slot", async () => {
     vi.stubEnv("CRON_SECRET", "test-secret");
     refreshMocks.claimSingleRefresh.mockResolvedValue({ kind: "busy" });
@@ -182,6 +204,31 @@ describe("POST /api/fetch-news", () => {
       status: "running",
     });
     expect(refreshMocks.releaseSingleRefresh).not.toHaveBeenCalled();
+  });
+
+  test("returns null job metadata when refresh is busy without a visible job owner", async () => {
+    vi.stubEnv("CRON_SECRET", "test-secret");
+    refreshMocks.claimSingleRefresh.mockResolvedValue({ kind: "busy" });
+    refreshMocks.getActiveRefreshSlot.mockResolvedValue(null);
+
+    const response = await POST(
+      new NextRequest("http://localhost/api/fetch-news", {
+        method: "POST",
+        body: JSON.stringify({ source: "zenn" }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer test-secret",
+        },
+      }),
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      type: "busy",
+      jobId: null,
+      status: null,
+    });
+    expect(refreshMocks.getOwnedRefreshJob).not.toHaveBeenCalled();
   });
 
   test("returns a structured NDJSON conflict when a job owns the refresh slot", async () => {
@@ -242,6 +289,105 @@ describe("POST /api/fetch-news", () => {
     const { verifyArticlesInvalidationToken } = await import("@/lib/cache-invalidation-token");
     expect(verifyArticlesInvalidationToken(events.at(-1).cacheInvalidationToken)).toBe(true);
     expect(revalidateTag).not.toHaveBeenCalled();
+  });
+
+  test("reports a missing cache invalidation capability in the NDJSON stream", async () => {
+    vi.stubEnv("CRON_SECRET", "test-secret");
+    const token = await import("@/lib/cache-invalidation-token");
+    vi.spyOn(token, "issueArticlesInvalidationToken").mockReturnValue(null);
+    const request = new NextRequest("http://localhost/api/fetch-news", {
+      method: "POST",
+      body: JSON.stringify({ source: "zenn" }),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson",
+        Authorization: `Bearer ${process.env.CRON_SECRET}`,
+      },
+    });
+
+    const response = await POST(request);
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+    expect(response.status).toBe(200);
+    expect(events).toContainEqual({ type: "error", error: "記事一覧を更新できませんでした" });
+  });
+
+  test("turns a cache invalidation token error into an NDJSON fetch error", async () => {
+    vi.stubEnv("CRON_SECRET", "test-secret");
+    const token = await import("@/lib/cache-invalidation-token");
+    vi.spyOn(token, "issueArticlesInvalidationToken").mockImplementation(() => {
+      throw new Error("token signing failed");
+    });
+    const request = new NextRequest("http://localhost/api/fetch-news", {
+      method: "POST",
+      body: JSON.stringify({ source: "zenn" }),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson",
+        Authorization: `Bearer ${process.env.CRON_SECRET}`,
+      },
+    });
+
+    const response = await POST(request);
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+    expect(events).toContainEqual({ type: "error", error: "ニュース取得に失敗しました" });
+  });
+
+  test("stops writing progress when the client stream is no longer writable", async () => {
+    vi.stubEnv("CRON_SECRET", "test-secret");
+    const { searchZenn } = await import("@/lib/news/zenn");
+    vi.mocked(searchZenn).mockResolvedValueOnce([]);
+    const enqueue = vi
+      .spyOn(ReadableStreamDefaultController.prototype, "enqueue")
+      .mockImplementationOnce(() => {
+        throw new TypeError("stream is closed");
+      });
+    const request = new NextRequest("http://localhost/api/fetch-news", {
+      method: "POST",
+      body: JSON.stringify({ source: "zenn" }),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson",
+        Authorization: `Bearer ${process.env.CRON_SECRET}`,
+      },
+    });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(200);
+    await response.body?.cancel();
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+
+  test("logs a failed refresh-slot release after the stream completes", async () => {
+    vi.stubEnv("CRON_SECRET", "test-secret");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    refreshMocks.releaseSingleRefresh.mockRejectedValueOnce(new Error("database unavailable"));
+    const request = new NextRequest("http://localhost/api/fetch-news", {
+      method: "POST",
+      body: JSON.stringify({ source: "zenn" }),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson",
+        Authorization: `Bearer ${process.env.CRON_SECRET}`,
+      },
+    });
+
+    const response = await POST(request);
+    await response.text();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(log).toHaveBeenCalledWith(
+      "[fetch-news] Failed to release refresh slot:",
+      expect.any(Error),
+    );
   });
 
   test("NDJSON stream emits a two-second heartbeat while source fetching is still pending", async () => {

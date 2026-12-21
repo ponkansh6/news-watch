@@ -22,6 +22,75 @@ describe("score-pipeline-resilience", () => {
     vi.restoreAllMocks();
   });
 
+  test("returns zero without requesting an LLM batch for an empty input", async () => {
+    await expect(scoreAndSaveTagged([])).resolves.toBe(0);
+    expect(llmMod.scoreArticles).not.toHaveBeenCalled();
+  });
+
+  test("waits for an active batch before scheduling beyond the concurrency limit", async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(llmMod.scoreArticles).mockImplementation(async (batch) => {
+      await gate;
+      return batch.map(() => ({ summary: "s", usefulness: 1, ntt_relevance: 1, reason: "r" }));
+    });
+    const { upsertArticles } = await import("@/lib/db");
+    vi.mocked(upsertArticles).mockImplementation(async (rows) => ({
+      succeeded: rows.map((row) => row.url),
+      failed: [],
+    }));
+    const articles = Array.from({ length: 120 }, (_, index) => ({
+      title: `Article ${index}`,
+      description: "Description",
+      url: `https://example.com/${index}`,
+      urlToImage: null,
+      publishedAt: new Date().toISOString(),
+      sourceName: "Source",
+      sourceId: "src",
+      author: null,
+    }));
+
+    try {
+      const scoring = scoreAndSaveTagged(articles, { preferenceSection: "" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(llmMod.scoreArticles).toHaveBeenCalledTimes(5);
+      release();
+      await vi.runAllTimersAsync();
+      await expect(scoring).resolves.toBe(120);
+      expect(llmMod.scoreArticles).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("catches and logs an unexpected batch rejection from an error callback", async () => {
+    vi.mocked(llmMod.scoreArticles).mockResolvedValueOnce([]);
+    const error = new Error("callback failed");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const article = {
+      title: "Test",
+      description: "Description",
+      url: "https://example.com/callback-error",
+      urlToImage: null,
+      publishedAt: new Date().toISOString(),
+      sourceName: "Source",
+      sourceId: "src",
+      author: null,
+    };
+
+    await expect(
+      scoreAndSaveTagged([article], {
+        onScoringError: () => {
+          throw error;
+        },
+      }),
+    ).resolves.toBe(0);
+    expect(errorSpy).toHaveBeenCalledWith("[pipeline] Unexpected batch scoring failure:", error);
+  });
+
   test("scoreArticles failure does not throw in scoreAndSaveTagged and returns 0", async () => {
     vi.mocked(llmMod.scoreArticles).mockRejectedValueOnce(new Error("LLM failure"));
 

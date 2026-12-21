@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   issueArticlesInvalidationToken,
@@ -27,6 +28,33 @@ describe("article cache invalidation tokens", () => {
     expect(verifyArticlesInvalidationToken("")).toBe(false);
     expect(verifyArticlesInvalidationToken(`${token}x`, 1_800_000_000_000)).toBe(false);
     expect(verifyArticlesInvalidationToken("not.a.valid.token", 1_800_000_000_000)).toBe(false);
+  });
+
+  it("rejects correctly signed tokens with invalid claims", () => {
+    vi.stubEnv("CRON_SECRET", "cron-secret");
+    const now = 1_800_000_000_000;
+    const signPayload = (value: string) => {
+      const payload = Buffer.from(value).toString("base64url");
+      const key = createHmac("sha256", "cron-secret")
+        .update("news-watch:cache-invalidation-key:v1")
+        .digest();
+      const signature = createHmac("sha256", key).update(payload).digest("base64url");
+      return `${payload}.${signature}`;
+    };
+    const signClaims = (claims: unknown) => signPayload(JSON.stringify(claims));
+
+    expect(
+      verifyArticlesInvalidationToken(signClaims({ purpose: "other", exp: now / 1000 }), now),
+    ).toBe(false);
+    expect(
+      verifyArticlesInvalidationToken(
+        signClaims({ purpose: "articles-cache-invalidation:v1", exp: "later" }),
+        now,
+      ),
+    ).toBe(false);
+    expect(verifyArticlesInvalidationToken(signPayload("[]"), now)).toBe(false);
+    expect(verifyArticlesInvalidationToken(signPayload("{"), now)).toBe(false);
+    expect(verifyArticlesInvalidationToken("a".repeat(1025), now)).toBe(false);
   });
 
   it("requires a configured signing secret", () => {

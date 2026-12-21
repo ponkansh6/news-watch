@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
@@ -7,6 +7,7 @@ import * as schema from "@/lib/db/schema";
 import { SOURCE_IDS } from "@/lib/news/registry";
 import {
   bindWorkflowRun,
+  canStartRefreshSource,
   claimRefreshSource,
   claimSingleRefresh,
   finishRefreshJob,
@@ -14,7 +15,9 @@ import {
   getOwnedRefreshJob,
   getRefreshJobSources,
   isRefreshCacheInvalidationPending,
+  markEnqueueUnknown,
   markNeedsReconciliation,
+  markRefreshSourceFailed,
   markRefreshSourceInvalidated,
   markRefreshSourceSaved,
   markRefreshSourceUnknown,
@@ -23,7 +26,9 @@ import {
   releaseSingleRefresh,
   startAggregateJob,
 } from "@/lib/db/repository/refresh-job-repository";
-import { refreshJobSlot, refreshJobs } from "@/lib/db/schema";
+import { reconcileTerminalRefreshJob } from "@/lib/db/repository/refresh-job-recovery";
+import { withRetryableWrite } from "@/lib/db/repository/refresh-repository-utils";
+import { refreshJobSlot, refreshJobs, refreshJobSources } from "@/lib/db/schema";
 
 const createdJobs: string[] = [];
 
@@ -47,6 +52,18 @@ afterEach(async () => {
 });
 
 describe("refresh job repository", () => {
+  test("marks an enqueue as unknown only for its owner and unbound job", async () => {
+    const job = await startAggregateJob();
+    expect(job.kind).toBe("created");
+    createdJobs.push(job.job!.id);
+
+    expect(await markEnqueueUnknown(job.job!.id, "wrong-token")).toBe(false);
+    expect(await markEnqueueUnknown(job.job!.id, job.executionToken!)).toBe(true);
+    expect(await markEnqueueUnknown(job.job!.id, job.executionToken!)).toBe(true);
+    expect(await bindWorkflowRun(job.job!.id, job.executionToken!, "run-1")).toBe(true);
+    expect(await markEnqueueUnknown(job.job!.id, job.executionToken!)).toBe(false);
+  });
+
   test("creates a registry-ordered source snapshot and joins duplicate aggregate requests", async () => {
     const first = await startAggregateJob();
     expect(first.kind).toBe("created");
@@ -64,6 +81,24 @@ describe("refresh job repository", () => {
     expect(duplicate.kind).toBe("joined");
     expect(duplicate.job?.id).toBe(first.job!.id);
     expect(duplicate.executionToken).toBeUndefined();
+  });
+
+  test("does not join a stale slot whose aggregate job row is missing", async () => {
+    const first = await startAggregateJob();
+    expect(first.kind).toBe("created");
+    createdJobs.push(first.job!.id);
+    await db.delete(refreshJobs).where(eq(refreshJobs.id, first.job!.id));
+
+    await expect(startAggregateJob()).resolves.toMatchObject({ kind: "busy", job: null });
+  });
+
+  test("refuses a completed terminal status while source checkpoints remain pending", async () => {
+    const job = await startAggregateJob();
+    expect(job.kind).toBe("created");
+    createdJobs.push(job.job!.id);
+
+    expect(await finishRefreshJob(job.job!.id, job.executionToken!, "completed")).toBe(false);
+    expect((await getOwnedRefreshJob(job.job!.id))?.status).toBe("enqueue_unknown");
   });
 
   test("serializes concurrent aggregate starts to one job", async () => {
@@ -160,6 +195,221 @@ describe("refresh job repository", () => {
     expect((await getOwnedRefreshJob(job.job!.id))?.workflowRunId).toBe("run-a");
   });
 
+  test("rejects run binding and reconciliation when the active slot fence changed", async () => {
+    const job = await newBoundJob();
+    await db
+      .update(refreshJobSlot)
+      .set({ ownerId: "replacement-job" })
+      .where(eq(refreshJobSlot.id, 1));
+
+    expect(await bindWorkflowRun(job.job!.id, job.executionToken!, "run-replacement")).toBe(false);
+    expect(await markNeedsReconciliation(job.job!.id, job.executionToken!, "recovery-needed")).toBe(
+      false,
+    );
+    expect(await finishRefreshJob(job.job!.id, job.executionToken!, "failed")).toBe(false);
+  });
+
+  test("returns null for an out-of-order source claim and a lost active-slot fence", async () => {
+    const job = await newBoundJob();
+    const sourceId = SOURCE_IDS[0]!;
+    expect(await claimRefreshSource(job.job!.id, "wrong-token", sourceId)).toBeNull();
+    expect(await canStartRefreshSource(job.job!.id, "wrong-token", sourceId, 1)).toBe(false);
+    expect(await claimRefreshSource(job.job!.id, job.executionToken!, SOURCE_IDS[1]!)).toBeNull();
+    const claim = await claimRefreshSource(job.job!.id, job.executionToken!, sourceId);
+    expect(claim).not.toBeNull();
+
+    await db
+      .update(refreshJobSlot)
+      .set({ ownerId: "replacement-job" })
+      .where(eq(refreshJobSlot.id, 1));
+    expect(await claimRefreshSource(job.job!.id, job.executionToken!, SOURCE_IDS[2]!)).toBeNull();
+    expect(
+      await recordAdapterStart(job.job!.id, job.executionToken!, sourceId, claim!.attemptCount),
+    ).toBe(false);
+    expect(
+      await canStartRefreshSource(job.job!.id, job.executionToken!, sourceId, claim!.attemptCount),
+    ).toBe(false);
+    expect(
+      await markRefreshSourceSaved(
+        job.job!.id,
+        job.executionToken!,
+        sourceId,
+        claim!.attemptCount,
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      await markRefreshSourceFailed(
+        job.job!.id,
+        job.executionToken!,
+        sourceId,
+        "fetch_failed",
+        claim!.attemptCount,
+      ),
+    ).toBe(false);
+    expect(
+      await isRefreshCacheInvalidationPending(job.job!.id, job.executionToken!, sourceId),
+    ).toBe(false);
+    expect(
+      await recoverRefreshSource(job.job!.id, job.executionToken!, sourceId, claim!.attemptCount),
+    ).toEqual({ kind: "unchanged" });
+    expect(
+      await recoverRefreshSource(job.job!.id, "wrong-token", sourceId, claim!.attemptCount),
+    ).toEqual({ kind: "unchanged" });
+  });
+
+  test("returns null when source claim or revision compare-and-set loses a race", async () => {
+    const job = await newBoundJob();
+    const currentJob = (await getOwnedRefreshJob(job.job!.id))!;
+    const sourceId = SOURCE_IDS[0]!;
+    const slot = await getActiveRefreshSlot();
+    const sources = await getRefreshJobSources(job.job!.id);
+    const createDatabase = (sourceClaimResult: unknown[], revisedResult: unknown[]) =>
+      ({
+        transaction: async (operation: (tx: never) => Promise<unknown>) =>
+          operation({
+            select: () => ({
+              from: (table: unknown) => ({
+                where: () =>
+                  table === refreshJobSources
+                    ? { orderBy: async () => sources }
+                    : Promise.resolve(
+                        table === refreshJobs
+                          ? [currentJob]
+                          : table === refreshJobSlot
+                            ? [slot]
+                            : [],
+                      ),
+              }),
+            }),
+            update: (table: unknown) => ({
+              set: () => ({
+                where: () => ({
+                  returning: async () =>
+                    table === refreshJobSources ? sourceClaimResult : revisedResult,
+                }),
+              }),
+            }),
+          } as never),
+      }) as never;
+
+    expect(
+      await claimRefreshSource(job.job!.id, job.executionToken!, sourceId, createDatabase([], [])),
+    ).toBeNull();
+    expect(
+      await claimRefreshSource(
+        job.job!.id,
+        job.executionToken!,
+        sourceId,
+        createDatabase([{ ...sources[0], status: "executing", attemptCount: 1 }], []),
+      ),
+    ).toBeNull();
+  });
+
+  test("keeps the job active when terminal compare-and-set updates no row", async () => {
+    const job = await newBoundJob();
+    const slot = await getActiveRefreshSlot();
+    const sources = await getRefreshJobSources(job.job!.id);
+    const tx = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: async () =>
+            table === refreshJobs ? [job.job] : table === refreshJobSlot ? [slot] : sources,
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({ returning: async () => [] }),
+        }),
+      }),
+    };
+    const transaction = vi
+      .spyOn(db, "transaction")
+      .mockImplementation((async (operation: (transaction: never) => Promise<unknown>) =>
+        operation(tx as never)) as never);
+
+    try {
+      expect(await finishRefreshJob(job.job!.id, job.executionToken!, "failed")).toBe(false);
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
+  test("leaves recovery unchanged when either source update compare-and-set loses", async () => {
+    const job = await newBoundJob();
+    const currentJob = (await getOwnedRefreshJob(job.job!.id))!;
+    const slot = await getActiveRefreshSlot();
+    const source = (await getRefreshJobSources(job.job!.id))[0]!;
+    const sourceId = SOURCE_IDS[0]!;
+    const recoverWithoutUpdate = async (attemptCount: number) => {
+      const tx = {
+        select: () => ({
+          from: (table: unknown) => ({
+            where: async () =>
+              table === refreshJobs
+                ? [currentJob]
+                : table === refreshJobSlot
+                  ? [slot]
+                  : [{ ...source, status: "executing", attemptCount }],
+          }),
+        }),
+        update: () => ({
+          set: () => ({
+            where: () => ({ returning: async () => [] }),
+          }),
+        }),
+      };
+      const transaction = vi
+        .spyOn(db, "transaction")
+        .mockImplementation((async (operation: (transaction: never) => Promise<unknown>) =>
+          operation(tx as never)) as never);
+      try {
+        return await recoverRefreshSource(job.job!.id, job.executionToken!, sourceId, attemptCount);
+      } finally {
+        transaction.mockRestore();
+      }
+    };
+
+    expect(await recoverWithoutUpdate(2)).toEqual({ kind: "unchanged" });
+    expect(await recoverWithoutUpdate(1)).toEqual({ kind: "unchanged" });
+  });
+
+  test("propagates non-retryable claim and terminal-recovery failures", async () => {
+    const job = await newBoundJob();
+    const failure = new Error("database unavailable");
+    const failingDatabase = {
+      transaction: async () => {
+        throw failure;
+      },
+    } as never;
+    await expect(
+      claimRefreshSource(job.job!.id, job.executionToken!, SOURCE_IDS[0]!, failingDatabase),
+    ).rejects.toBe(failure);
+
+    await expect(withRetryableWrite(async () => Promise.reject(failure))).rejects.toBe(failure);
+
+    await markNeedsReconciliation(job.job!.id, job.executionToken!, "recovery-needed");
+    const batch = vi.spyOn(db.$client, "batch").mockRejectedValueOnce("non-error database failure");
+    await expect(reconcileTerminalRefreshJob(job.job!.id, job.runId, "failed")).rejects.toBe(
+      "non-error database failure",
+    );
+    batch.mockRestore();
+  });
+
+  test("retries a write after an explicit SQLITE_LOCKED conflict", async () => {
+    let attempts = 0;
+    await expect(
+      withRetryableWrite(async () => {
+        attempts++;
+        if (attempts === 1) {
+          throw Object.assign(new Error("database locked"), { code: "SQLITE_LOCKED" });
+        }
+        return "saved";
+      }),
+    ).resolves.toBe("saved");
+    expect(attempts).toBe(2);
+  });
+
   test("needs-reconciliation preserves the slot and stores only a sanitized code", async () => {
     const job = await startAggregateJob();
     expect(job.kind).toBe("created");
@@ -186,6 +436,22 @@ describe("refresh job repository", () => {
     const firstSource = SOURCE_IDS[0]!;
     const claim = await claimRefreshSource(job.job!.id, job.executionToken!, firstSource);
     expect(claim?.status).toBe("executing");
+    expect(
+      await canStartRefreshSource(
+        job.job!.id,
+        job.executionToken!,
+        firstSource,
+        claim!.attemptCount,
+      ),
+    ).toBe(true);
+    expect(
+      await canStartRefreshSource(
+        job.job!.id,
+        job.executionToken!,
+        firstSource,
+        claim!.attemptCount + 1,
+      ),
+    ).toBe(false);
     expect(await claimRefreshSource(job.job!.id, job.executionToken!, firstSource)).toBeNull();
 
     const firstStart = new Date().toISOString();
@@ -198,6 +464,14 @@ describe("refresh job repository", () => {
         firstStart,
       ),
     ).toBe(true);
+    expect(
+      await canStartRefreshSource(
+        job.job!.id,
+        job.executionToken!,
+        firstSource,
+        claim!.attemptCount,
+      ),
+    ).toBe(false);
     expect(
       await recordAdapterStart(
         job.job!.id,
@@ -383,6 +657,14 @@ describe("refresh job repository", () => {
     expect(
       await recoverRefreshSource(job.job!.id, job.executionToken!, sourceId, first!.attemptCount),
     ).toEqual({ kind: "retry", attemptCount: 1 });
+    expect(
+      await recoverRefreshSource(
+        job.job!.id,
+        job.executionToken!,
+        sourceId,
+        first!.attemptCount + 1,
+      ),
+    ).toEqual({ kind: "unchanged" });
     const second = await claimRefreshSource(job.job!.id, job.executionToken!, sourceId);
     expect(second?.attemptCount).toBe(2);
     expect(
@@ -406,6 +688,9 @@ describe("refresh job repository", () => {
     ).toEqual({ kind: "failed", attemptCount: 2 });
     expect((await getRefreshJobSources(job.job!.id))[0]?.status).toBe("failed");
     expect((await getRefreshJobSources(job.job!.id))[0]?.errorCode).toBe("source_retry_exhausted");
+    expect(
+      await recoverRefreshSource(job.job!.id, job.executionToken!, sourceId, second!.attemptCount),
+    ).toEqual({ kind: "unchanged" });
   });
 
   test("job terminalization releases the slot only with proven source completion", async () => {

@@ -45,8 +45,31 @@ describe("POST /api/favorites/analyze", () => {
     vi.unstubAllEnvs();
   });
 
+  it("falls back for malformed JSON and rejects invalid JSON values", async () => {
+    const malformed = await POST(
+      new Request("http://localhost/api/favorites/analyze", {
+        method: "POST",
+      }),
+    );
+    expect(malformed.status).toBe(400);
+    await expect(malformed.json()).resolves.toMatchObject({
+      error: "Not enough favorites to analyze",
+    });
+
+    const invalid = await POST(
+      new Request("http://localhost/api/favorites/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(null),
+      }),
+    );
+    expect(invalid.status).toBe(400);
+    await expect(invalid.json()).resolves.toEqual({ error: "Invalid body" });
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(getFavoriteStats).mockResolvedValue({ count: 0, maxId: 0 });
     vi.mocked(claimSingleRefresh).mockResolvedValue({
       kind: "claimed",
       ownerId: "single:test",

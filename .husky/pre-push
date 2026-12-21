@@ -3,21 +3,17 @@
 # pre-push — 分単位 / push 差分スコープ / 「壊れたものを push させない」
 #
 #   Phase 0: 未コミット変更ガード（既存・最優先・blocking）
-#   Phase 1（常時・2 レーン並列）: レーン A (preflight→format→security→smoke)
-#                                    | レーン B (unit+coverage)
+#   Phase 1（常時・順次実行）: レーン A (preflight→format→security→smoke)
+#                               → レーン B (unit+coverage)
 #   Phase 2（通常 push・blocking）: 本番スキーマ drift
 #
 # 設計原則:
 #   - vitest は 1 回だけ回す（--coverage 版は素の run より +3.6s しか違わない）
 #   - pnpm ラッパーを挟まない（1 呼び出し約 0.52s）
-#   - 独立な検査は並列。ログはレーンごとに分離し、失敗したものだけ全文表示
+#   - レーン A/B は順次実行して CPU・メモリ競合を避ける。ログは分離し、失敗したものだけ全文表示
 #   - 認証済み本番 DB のスキーマ不一致はデプロイ事故につながるため blocking
-#   - このマシンは物理 2 コア（Intel i3-10110U, HT で nproc=4）。
-#     3 並列で実測 wall 46.9s、2 レーン（A: preflight→smoke 直列 / B: coverage）
-#     で実測 wall 46.4s。速度は同着だが、2 レーンはピークメモリが半分になり
-#     swap（512Mi 中 264Mi 使用済み）スラッシングのリスクを避けられるため、
-#     2 レーンを採用する。レーン A は 34.8s で終わり、クリティカルパスは
-#     レーン B（vitest）。
+#   - 先行 push でレーン並行時に Vitest の不安定な失敗が発生したため、
+#     安定性を優先してレーン間の同時実行を避ける。
 # ============================================================================
 set -eu
 
@@ -159,10 +155,10 @@ changed_match() { printf '%s\n' "$CHANGED" | grep -qE "$1"; }
 # NEED_TEST: package.json だけでなく pnpm-lock.yaml / pnpm-workspace.yaml /
 # .npmrc の単独変更でも依存が変わり得る（`pnpm update` によるロックファイル
 # だけの patch bump、pnpm-workspace.yaml の overrides 変更など）。
-# scripts/check-coverage-tiers.mjs は Tier 閾値（95/85/80%）の定義本体なので
-# その変更自体がテスト結果の合否基準を変える。
+# カバレッジ分類manifest、policy、checker自体の変更も基準を変えるため
+# カバレッジ検証を必ず実行する。
 NEED_TEST=0; NEED_SMOKE=0; NEED_DRIFT=1
-if changed_match '^(src/|tests/|scripts/check-coverage-tiers\.mjs$|vitest\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.npmrc$|drizzle\.config\.ts$)'; then
+if changed_match '^(src/|tests/|scripts/(check-coverage-tiers\.mjs|coverage-policy\.mjs|coverage-classification\.json)$|vitest\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.npmrc$|drizzle\.config\.ts$)'; then
   NEED_TEST=1
 fi
 # NEED_SMOKE: tsconfig.json は study の NEED_BUILD にも入っている。
@@ -183,25 +179,20 @@ if changed_match '^src/' && ! changed_match '^tests/'; then
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Phase 1 — 2 レーン並列実行
-#    レーン A（read-only の静的検査 + smoke）とレーン B（vitest、coverage/
-#    のみに書く）は互いに独立。物理 2 コアでは 3 並列にしても wall は
-#    46.9s（3並列）vs 46.4s（2レーン）で誤差の範囲、ピークメモリだけが
-#    増えて swap の危険が上がるため 3 並列にしない。
-#    レーン A は preflight → smoke を「同じサブシェル内で直列に」実行する
-#    （並列ジョブを増やさないため）。レーン A 全体で 34.8s、クリティカル
-#    パスはレーン B（vitest+coverage、37.4s）。
+# 2. Phase 1 — 2 レーン順次実行
+#    レーン A とレーン B を重ねず、CPU・メモリ競合によるテストの不安定化を
+#    避ける。レーン B はレーン A が失敗した場合も実行し、両方の診断を報告する。
+#    レーン A 内の preflight → smoke も同じサブシェル内で直列に実行する。
 # ---------------------------------------------------------------------------
 LOG_A=$(mktemp); LOG_B=$(mktemp)
 PID_A=""; PID_B=""
 # smoke-test.sh は setsid で next-server を別プロセスグループに起動する。
 # ここで Ctrl-C 等により pre-push 自体が中断されると、mktemp の trap は
-# ログファイルを消すだけでバックグラウンドジョブ（レーン A/B のサブシェル、
+# ログファイルを消すだけでバックグラウンドジョブ（実行中のレーンのサブシェル、
 # ひいてはレーン A 内で fork される smoke-test.sh とその setsid 子プロセス）
 # を殺さない。ef7b8c3 で一度潰した「孤児 next-server がポート3100を握った
-# まま残り、次回 push の smoke がポート事前チェックで即死する」問題が、
-# 並列化（バックグラウンド化）によって再発するのを防ぐため、trap でレーンの
-# サブシェル PID も明示的に kill する（サブシェルへの SIGTERM は
+# まま残り、次回 push の smoke がポート事前チェックで即死する」問題を防ぐため、
+# trap で実行中のサブシェル PID も明示的に kill する（サブシェルへの SIGTERM は
 # smoke-test.sh 自身の EXIT trap を誘発し、setsid 子プロセスの後始末はそちらに任せる）。
 # `|| true` は必須。EXIT trap 内のコマンドの終了ステータスは `exit 0` を
 # 上書きするため（dash / bash 双方で確認）、wait 済み＝既に回収された PID に
@@ -221,7 +212,7 @@ report() {   # report <name> <rc> <log>
   fi
 }
 
-echo "[pre-push] Phase 1: レーン A (preflight/format/security/smoke) / レーン B (unit+coverage) を並列実行中..."
+echo "[pre-push] Phase 1: レーン A (preflight/format/security/smoke) を実行中..."
 
 (
   set -e
@@ -242,14 +233,6 @@ echo "[pre-push] Phase 1: レーン A (preflight/format/security/smoke) / レー
 ) >"$LOG_A" 2>&1 &
 PID_A=$!
 
-if [ "$NEED_TEST" = "1" ]; then
-  # vitest run tests/db/schema-consistency.test.ts の単独実行は行わない。
-  # --coverage はリポジトリ全テストを含むため、このファイルも必ず内包される
-  # （旧実装は同じテストを 2 回走らせていた: 1.18s + 37.4s の無駄）。
-  ( set -e; vitest run --coverage; node scripts/check-coverage-tiers.mjs ) >"$LOG_B" 2>&1 &
-  PID_B=$!
-fi
-
 FAIL=0
 LANE_A_LABEL="lane A (lockfile-sync/eslint/spec-refs/format-check/security"
 if [ "$NEED_SMOKE" = "1" ]; then LANE_A_LABEL="${LANE_A_LABEL}/smoke"; fi
@@ -259,7 +242,14 @@ RC=0; wait "$PID_A" || RC=$?
 report "$LANE_A_LABEL" "$RC" "$LOG_A"
 [ "$RC" -eq 0 ] || FAIL=1
 
-if [ -n "$PID_B" ]; then
+if [ "$NEED_TEST" = "1" ]; then
+  echo "[pre-push] Phase 1: レーン B (unit+coverage) を実行中..."
+  # vitest run tests/db/schema-consistency.test.ts の単独実行は行わない。
+  # --coverage はリポジトリ全テストを含むため、このファイルも必ず内包される
+  # （旧実装は同じテストを 2 回走らせていた: 1.18s + 37.4s の無駄）。
+  # check-coverage-tiers.mjs が高/中/低の重要度別カバレッジ閾値を適用する。
+  ( set -e; vitest run --coverage; node scripts/check-coverage-tiers.mjs ) >"$LOG_B" 2>&1 &
+  PID_B=$!
   RC=0; wait "$PID_B" || RC=$?
   report "lane B (unit tests + coverage tiers)" "$RC" "$LOG_B"
   [ "$RC" -eq 0 ] || FAIL=1

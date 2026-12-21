@@ -19,12 +19,15 @@ AGENTS.md の「Git Hooks の対処ルール」の詳細版。コミット / pus
 
 いずれかが error で終了すると push がブロックされる。
 
+Phase 1 はレーン A（preflight、静的検査、format、security、必要時の smoke）を実行後、レーン B（unit + coverage）を順に実行する。CPU・メモリ競合でテストが不安定になるのを避けるためレーンを重ねず、レーン A が失敗しても診断を揃えるためレーン B を実行する。レーン B の `node scripts/check-coverage-tiers.mjs` が重要度別カバレッジ閾値を強制する。
+
 1. **`scripts/check-spec-refs.sh`** — spec.md 内の `src/` / `tests/` ファイル参照が実在するか検証。腐敗した参照（stale reference）があると失敗する。
    - 対処: spec.md の参照と実際のファイルパスを同期させる。
 2. **`pnpm exec vitest run tests/db/schema-consistency.test.ts`** — ローカル in-memory DB でのスキーマ整合性テスト。
    - 対処: `src/lib/db/schema.ts` とマイグレーション / テストの同期を確認する。
-3. **カバレッジ段階検証**（`src/` 変更時のみ実行・約30秒）— `vitest run --coverage` 後に `node scripts/check-coverage-tiers.mjs` を実行し、spec.md §7.1 のティア別目標（Tier 1: 95% 〜 Tier 6: 65%）を達成しているか検証する。Vitest は SDK 生成の `src/app/.well-known/workflow/**` だけを除外し、アプリ側 Workflow 実装は計測対象に含める。
-   - 対処: 未達のモジュールにテストを追加する。検証コマンド: `pnpm exec vitest run --coverage && node scripts/check-coverage-tiers.mjs`
+3. **重要度別カバレッジ検証**（`src/`、テスト、分類manifest、カバレッジ設定変更時）— `vitest run --coverage` 後に `node scripts/check-coverage-tiers.mjs` を実行する。ステートメントは高重要度100%（ファイルごと）、低重要度75%（合算）。分岐は高100%、中95%、低75%。低重要度グループには既存の低重要度ファイルと高ファイル内の低優先度分岐が含まれ、ステートメントと分岐は別々に閾値判定する。評価台帳は `scripts/branch-arm-assessments.json`。高は認証・データ整合性・更新停止や重複・課金制御、中は記事取得や内容・通常操作・復旧可能な失敗、低は補助表示・ログ・軽微なフォールバックを基準に分岐ごとに分類する。`node scripts/report-branch-priorities.mjs` は未カバー分岐、`node scripts/report-branch-priorities.mjs --all` は全分岐を表示する。分類manifestは `scripts/coverage-classification.json`。SDK生成Workflowと型宣言以外のsrc内JS/TSファイルは高または低に明示登録する。計測除外ファイルも分類は必要で、Vitest設定読込時の検査で未分類を拒否する。Vitest計測除外はSDK生成workflow、型宣言、`src/components/ui/**`、`src/lib/db/index.ts`、`src/lib/db/migrations/**`。アプリ側Workflow実装は計測対象に含める。
+   - 分岐カバレッジの未達は不足アームにテストを追加して解消する。検証コマンドは `pnpm exec vitest run --coverage && node scripts/check-coverage-tiers.mjs`。全分岐の内訳は `node scripts/report-branch-priorities.mjs --all` で確認する。
+   - 対処: 未達のモジュールにテストを追加する。新規ソースの分類もmanifestに追加する。検証コマンド: `pnpm exec vitest run --coverage && node scripts/check-coverage-tiers.mjs`。分岐優先度の確認コマンド: `node scripts/report-branch-priorities.mjs`
 4. **`pnpm exec eslint src/`** — Server Action 境界の静的検査（`@sbougerel/next-use-client-boundary/props-must-be-serializable` が RSC→Client 境界の非シリアライズ可能 props を検出）。SDK 生成の `src/app/.well-known/workflow/**` は除外し、アプリ側 Workflow 実装は検査する。
    - 対処: エラーを修正するか、意図的な場合は eslint-disable コメントに理由を添える。
 5. **`bash scripts/smoke-test.sh`**（`src/` 変更時のみ・約30秒）— `pnpm run build`（Webpack）と `pnpm start` の後に `/` を curl し、本文に RSC エラーダイジェスト（`E{"digest"`）や `Cookies can only be modified` が無いことを検証。HTTP 200 は成功判定に使わない（壊れた状態でも 200 が返るため）。

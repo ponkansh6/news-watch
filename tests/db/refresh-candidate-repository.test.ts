@@ -19,6 +19,7 @@ import {
   getRefreshArticleProgress,
   getBatchCandidates,
   getCandidateBatch,
+  listCandidateBatches,
   listRefreshJobCandidates,
   markCandidateBatchFailed,
   markCandidateBatchSaved,
@@ -215,6 +216,35 @@ describe("refresh candidate repository", () => {
     expect(rows[0]?.scoringSignature).toBe("signature-v1");
     expect(JSON.parse(rows[0]!.payloadJson)).not.toHaveProperty("preferenceSection");
     expect(rows[0]?.contentHash).toBe("hash-1");
+  });
+
+  test("replaces a legacy unknown representative with the highest-priority pending source", async () => {
+    const job = await newJob();
+    const firstSource = SOURCE_IDS[0]!;
+    const incomingSource = SOURCE_IDS[1]!;
+    await stageCandidates(job, firstSource, [candidate(1, firstSource)]);
+    const [stored] = await db
+      .select()
+      .from(refreshJobCandidates)
+      .where(eq(refreshJobCandidates.jobId, job.id));
+    expect(stored).toBeDefined();
+    await db
+      .update(refreshJobCandidates)
+      .set({ representativeSourceId: "legacy-unknown-source" })
+      .where(eq(refreshJobCandidates.id, stored!.id));
+
+    const incoming = candidate(2, incomingSource);
+    incoming.payload.url = "https://example.com/1";
+    incoming.payload.title = "preferred source title";
+    await stageCandidates(job, incomingSource, [incoming]);
+
+    const [merged] = await db
+      .select()
+      .from(refreshJobCandidates)
+      .where(eq(refreshJobCandidates.id, stored!.id));
+    expect(merged?.representativeSourceId).toBe(incomingSource);
+    expect(JSON.parse(merged!.payloadJson)).toMatchObject({ title: "preferred source title" });
+    expect(JSON.parse(merged!.sourceIdsJson)).toEqual([firstSource, incomingSource]);
   });
 
   test("merges a shared URL and enforces each source budget during concurrent staging", async () => {
@@ -630,6 +660,31 @@ describe("refresh candidate repository", () => {
     );
   });
 
+  test("defaults a missing first ordinal to zero in the pending signature summary", async () => {
+    const job = await newJob();
+    const realSelect = db.select.bind(db) as (...args: unknown[]) => unknown;
+    let calls = 0;
+    const aggregateQuery = {
+      from: () => aggregateQuery,
+      where: () => aggregateQuery,
+      groupBy: () => aggregateQuery,
+      orderBy: async () => [
+        { scoringSignature: "signature-v1", candidateCount: 1, firstOrdinal: null },
+      ],
+    };
+    const select = vi.spyOn(db, "select").mockImplementation(((...args: unknown[]) => {
+      calls++;
+      return calls === 1 ? realSelect(...args) : aggregateQuery;
+    }) as never);
+    try {
+      await expect(summarizePendingCandidateSignatures(job.id, job.token)).resolves.toEqual([
+        { scoringSignature: "signature-v1", candidateCount: 1, firstOrdinal: 0 },
+      ]);
+    } finally {
+      select.mockRestore();
+    }
+  });
+
   test("rolls back batch insertion when a conditional membership update returns an incomplete set", async () => {
     const job = await newJob();
     await stageCandidates(job, SOURCE_IDS[0]!, [candidate(1), candidate(2)]);
@@ -740,6 +795,44 @@ describe("refresh candidate repository", () => {
     expect(await listRefreshJobCandidates(job.id, job.token)).toEqual([]);
   });
 
+  test("rejects a non-owner across batch reads and state changes", async () => {
+    const job = await newJob();
+    await stageCandidates(job, SOURCE_IDS[0]!, [candidate(1)]);
+    const batch = await freezeNextCandidateBatch(job.id, job.token, "signature-v1", true);
+    expect(batch).not.toBeNull();
+
+    await expect(getCandidateBatch(job.id, "wrong-token", batch!.id)).rejects.toThrow(
+      "refresh_job_not_owned",
+    );
+    await expect(getBatchCandidates(job.id, "wrong-token", batch!.id)).rejects.toThrow(
+      "refresh_job_not_owned",
+    );
+    await expect(claimCandidateBatch(job.id, "wrong-token", batch!.id)).rejects.toThrow(
+      "refresh_job_not_owned",
+    );
+    await expect(
+      deferCandidateBatchForRateLimit(job.id, "wrong-token", batch!.id, false),
+    ).rejects.toThrow("refresh_job_not_owned");
+    await expect(
+      storeCandidateBatchResult(job.id, "wrong-token", batch!.id, {}, 1),
+    ).rejects.toThrow("refresh_job_not_owned");
+    await expect(markCandidateBatchSaved(job.id, "wrong-token", batch!.id)).rejects.toThrow(
+      "refresh_job_not_owned",
+    );
+    await expect(
+      markCandidateBatchFailed(job.id, "wrong-token", batch!.id, "temporary_failure"),
+    ).rejects.toThrow("refresh_job_not_owned");
+    await expect(retryFailedCandidateBatch(job.id, "wrong-token", batch!.id)).rejects.toThrow(
+      "refresh_job_not_owned",
+    );
+    await expect(
+      markCandidateBatchUnknown(job.id, "wrong-token", batch!.id, "unknown", 1),
+    ).rejects.toThrow("refresh_job_not_owned");
+    await expect(recoverUnknownCandidateBatch(job.id, "wrong-token", batch!.id, 2)).rejects.toThrow(
+      "refresh_job_not_owned",
+    );
+  });
+
   test("enforces the per-source limit cumulatively and rejects terminal jobs", async () => {
     const job = await newJob();
     const sourceId = SOURCE_IDS[0]!;
@@ -754,6 +847,221 @@ describe("refresh candidate repository", () => {
     await db.update(refreshJobs).set({ status: "completed" }).where(eq(refreshJobs.id, job.id));
     await expect(freezeNextCandidateBatch(job.id, job.token, "signature-v1")).rejects.toThrow(
       "not_active",
+    );
+  });
+
+  test("rejects malformed staged candidate URLs and unsupported sources", async () => {
+    const job = await newJob();
+    const sourceId = SOURCE_IDS[0]!;
+    const sourceClaim = await claimRefreshSource(job.id, job.token, sourceId);
+    expect(sourceClaim).not.toBeNull();
+    expect(await recordAdapterStart(job.id, job.token, sourceId, sourceClaim!.attemptCount)).toBe(
+      true,
+    );
+    await expect(
+      stageRefreshCandidates(job.id, job.token, "unsupported" as never, [], {
+        sourceAttemptCount: 1,
+      }),
+    ).rejects.toThrow("candidate_source_invalid");
+    await expect(
+      stageRefreshCandidates(
+        job.id,
+        job.token,
+        sourceId,
+        [{ ...candidate(1), payload: { url: null } }],
+        { sourceAttemptCount: 1 },
+      ),
+    ).rejects.toThrow("candidate_url_required");
+    await expect(
+      stageRefreshCandidates(
+        job.id,
+        job.token,
+        sourceId,
+        [{ ...candidate(1), payload: { url: "not a valid URL" } }],
+        { sourceAttemptCount: 1 },
+      ),
+    ).rejects.toThrow("candidate_url_invalid");
+  });
+
+  test("rejects candidate staging after the refresh job becomes inactive", async () => {
+    const job = await newJob();
+    const sourceId = SOURCE_IDS[0]!;
+    const claim = await claimRefreshSource(job.id, job.token, sourceId);
+    expect(claim).not.toBeNull();
+    expect(await recordAdapterStart(job.id, job.token, sourceId, claim!.attemptCount)).toBe(true);
+    await db.update(refreshJobs).set({ status: "completed" }).where(eq(refreshJobs.id, job.id));
+
+    await expect(
+      stageRefreshCandidates(job.id, job.token, sourceId, [candidate(1)], {
+        sourceAttemptCount: claim!.attemptCount,
+        resultCount: 1,
+      }),
+    ).rejects.toThrow("refresh_job_not_active");
+  });
+
+  test("rejects source checkpoint writes after the adapter start evidence is removed", async () => {
+    const job = await newJob();
+    const sourceId = SOURCE_IDS[0]!;
+    const claim = await claimRefreshSource(job.id, job.token, sourceId);
+    expect(claim).not.toBeNull();
+    expect(await recordAdapterStart(job.id, job.token, sourceId, claim!.attemptCount)).toBe(true);
+    await db
+      .update(refreshJobSources)
+      .set({ adapterStartedAt: null })
+      .where(and(eq(refreshJobSources.jobId, job.id), eq(refreshJobSources.sourceId, sourceId)));
+
+    await expect(
+      stageRefreshCandidates(job.id, job.token, sourceId, [candidate(1)], {
+        sourceAttemptCount: claim!.attemptCount,
+        resultCount: 1,
+      }),
+    ).rejects.toThrow("refresh_source_checkpoint_rejected");
+  });
+
+  test("rejects staging beyond the per-source candidate budget", async () => {
+    const job = await newJob();
+    const sourceId = SOURCE_IDS[0]!;
+    const claim = await claimRefreshSource(job.id, job.token, sourceId);
+    expect(claim).not.toBeNull();
+    expect(await recordAdapterStart(job.id, job.token, sourceId, claim!.attemptCount)).toBe(true);
+
+    await expect(
+      stageRefreshCandidates(
+        job.id,
+        job.token,
+        sourceId,
+        Array.from({ length: 51 }, (_, index) => candidate(index, sourceId)),
+        { sourceAttemptCount: claim!.attemptCount, resultCount: 51 },
+      ),
+    ).rejects.toThrow("candidate_source_budget_exceeded");
+  });
+
+  test("enforces the per-source budget across multiple staging calls", async () => {
+    const job = await newJob();
+    const sourceId = SOURCE_IDS[0]!;
+    const claim = await claimRefreshSource(job.id, job.token, sourceId);
+    expect(claim).not.toBeNull();
+    expect(await recordAdapterStart(job.id, job.token, sourceId, claim!.attemptCount)).toBe(true);
+
+    await stageRefreshCandidates(job.id, job.token, sourceId, [candidate(1, sourceId)], {
+      sourceAttemptCount: claim!.attemptCount,
+    });
+    await expect(
+      stageRefreshCandidates(
+        job.id,
+        job.token,
+        sourceId,
+        Array.from({ length: 50 }, (_, index) => candidate(index + 2, sourceId)),
+        { sourceAttemptCount: claim!.attemptCount },
+      ),
+    ).rejects.toThrow("candidate_source_budget_exceeded");
+  });
+
+  test("checks the source identity again while persisting candidates", async () => {
+    const job = await newJob();
+    const sourceId = SOURCE_IDS[0]!;
+    const otherSourceId = SOURCE_IDS[1]!;
+    const claim = await claimRefreshSource(job.id, job.token, sourceId);
+    expect(claim).not.toBeNull();
+    expect(await recordAdapterStart(job.id, job.token, sourceId, claim!.attemptCount)).toBe(true);
+
+    const changingCandidate = candidate(1, sourceId);
+    let sourceReads = 0;
+    Object.defineProperty(changingCandidate, "sourceId", {
+      get: () => (++sourceReads === 1 ? sourceId : otherSourceId),
+    });
+    await expect(
+      stageRefreshCandidates(job.id, job.token, sourceId, [changingCandidate], {
+        sourceAttemptCount: claim!.attemptCount,
+      }),
+    ).rejects.toThrow("candidate_source_mismatch");
+  });
+
+  test("rejects a candidate whose source identity is already mismatched", async () => {
+    const job = await newJob();
+    const sourceId = SOURCE_IDS[0]!;
+    const otherSourceId = SOURCE_IDS[1]!;
+    const claim = await claimRefreshSource(job.id, job.token, sourceId);
+    expect(claim).not.toBeNull();
+    expect(await recordAdapterStart(job.id, job.token, sourceId, claim!.attemptCount)).toBe(true);
+
+    await expect(
+      stageRefreshCandidates(job.id, job.token, sourceId, [candidate(1, otherSourceId)], {
+        sourceAttemptCount: claim!.attemptCount,
+      }),
+    ).rejects.toThrow("candidate_source_mismatch");
+  });
+
+  test("requires the owning job token when listing batches and candidates", async () => {
+    const job = await newJob();
+
+    await expect(listCandidateBatches(job.id, "wrong-token")).rejects.toThrow(
+      "refresh_job_not_owned",
+    );
+    await expect(listRefreshJobCandidates(job.id, "wrong-token")).rejects.toThrow(
+      "refresh_job_not_owned",
+    );
+  });
+
+  test("returns empty results for missing batches and batches without candidates", async () => {
+    const job = await newJob();
+    expect(await getCandidateBatch(job.id, job.token, "missing")).toBeNull();
+    expect(await getBatchCandidates(job.id, job.token, "missing")).toEqual([]);
+
+    const batch = await freezeNextCandidateBatch(job.id, job.token, "signature-v1", true);
+    expect(batch).toBeNull();
+
+    const id = "empty-candidate-batch";
+    await db.insert(refreshJobBatches).values({
+      id,
+      jobId: job.id,
+      ordinal: 1,
+      scoringSignature: "signature-v1",
+      candidateIdsJson: "[]",
+      status: "pending",
+      attemptCount: 0,
+      errorCode: null,
+      resultJson: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      completedAt: null,
+    });
+    expect(await getBatchCandidates(job.id, job.token, id)).toEqual([]);
+    expect(await listRefreshJobCandidates(job.id, job.token, ["failed"])).toEqual([]);
+    expect(await listCandidateBatches(job.id, job.token)).toEqual([
+      expect.objectContaining({ id }),
+    ]);
+  });
+
+  test("rejects batch writes when the owned job is no longer running", async () => {
+    const job = await newJob();
+    await stageCandidates(job, SOURCE_IDS[0]!, [candidate(1)]);
+    const batch = await freezeNextCandidateBatch(job.id, job.token, "signature-v1", true);
+    await db.update(refreshJobs).set({ status: "completed" }).where(eq(refreshJobs.id, job.id));
+
+    await expect(claimCandidateBatch(job.id, job.token, batch!.id)).rejects.toThrow(
+      "refresh_job_not_active",
+    );
+    await expect(
+      deferCandidateBatchForRateLimit(job.id, job.token, batch!.id, false),
+    ).rejects.toThrow("refresh_job_not_active");
+    await expect(storeCandidateBatchResult(job.id, job.token, batch!.id, {}, 1)).rejects.toThrow(
+      "refresh_job_not_active",
+    );
+    await expect(markCandidateBatchSaved(job.id, job.token, batch!.id)).rejects.toThrow(
+      "refresh_job_not_active",
+    );
+    await expect(markCandidateBatchFailed(job.id, job.token, batch!.id, "failed")).rejects.toThrow(
+      "refresh_job_not_active",
+    );
+    await expect(retryFailedCandidateBatch(job.id, job.token, batch!.id)).rejects.toThrow(
+      "refresh_job_not_active",
+    );
+    await expect(
+      markCandidateBatchUnknown(job.id, job.token, batch!.id, "unknown"),
+    ).rejects.toThrow("refresh_job_not_active");
+    await expect(recoverUnknownCandidateBatch(job.id, job.token, batch!.id)).rejects.toThrow(
+      "refresh_job_not_active",
     );
   });
 
@@ -828,5 +1136,33 @@ describe("refresh candidate repository", () => {
     expect(await recoverUnknownCandidateBatch(job.id, job.token, batch!.id, 2)).toBe(
       "not-claimable",
     );
+  });
+
+  test("reports not-claimable when an unknown batch retry loses its conditional update", async () => {
+    const job = await newJob();
+    await stageCandidates(job, SOURCE_IDS[0]!, [candidate(1)]);
+    const batch = await freezeNextCandidateBatch(job.id, job.token, "signature-v1", true);
+    expect(await claimCandidateBatch(job.id, job.token, batch!.id)).toMatchObject({
+      attemptCount: 1,
+    });
+    expect(await markCandidateBatchUnknown(job.id, job.token, batch!.id, "send_unknown", 1)).toBe(
+      true,
+    );
+    await db.run(
+      sql.raw(
+        `CREATE TRIGGER ignore_unknown_batch_retry BEFORE UPDATE OF status ON refresh_job_batches WHEN OLD.id = '${batch!.id}' AND NEW.status = 'pending' BEGIN SELECT RAISE(IGNORE); END`,
+      ),
+    );
+    try {
+      await expect(recoverUnknownCandidateBatch(job.id, job.token, batch!.id, 2)).resolves.toBe(
+        "not-claimable",
+      );
+      expect(await getCandidateBatch(job.id, job.token, batch!.id)).toMatchObject({
+        status: "unknown",
+        attemptCount: 1,
+      });
+    } finally {
+      await db.run(sql.raw("DROP TRIGGER IF EXISTS ignore_unknown_batch_retry"));
+    }
   });
 });

@@ -96,6 +96,39 @@ describe("refresh job APIs", () => {
     expect(mocks.bindWorkflowRun).toHaveBeenCalledWith(job.id, "secret-token", "run-1");
   });
 
+  test("keeps a created job when no execution token is available", async () => {
+    mocks.startAggregateJob.mockResolvedValue({ kind: "created", job, executionToken: null });
+    const response = await POST(
+      new Request("https://news.test/api/refresh-jobs", { method: "POST" }),
+    );
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ jobId: job.id, status: job.status });
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  test("marks a rejected workflow binding for reconciliation", async () => {
+    mocks.bindWorkflowRun.mockResolvedValue(false);
+    const response = await POST(
+      new Request("https://news.test/api/refresh-jobs", { method: "POST" }),
+    );
+    expect(response.status).toBe(202);
+    expect(mocks.markNeedsReconciliation).toHaveBeenCalledWith(
+      job.id,
+      "secret-token",
+      "run-bind-rejected",
+    );
+  });
+
+  test("returns conflict when recovery cannot release a busy job", async () => {
+    mocks.startAggregateJob.mockResolvedValue({ kind: "busy", job: null });
+    mocks.tryRecoverActiveRefreshJob.mockResolvedValue(true);
+    const response = await POST(
+      new Request("https://news.test/api/refresh-jobs", { method: "POST" }),
+    );
+    expect(response.status).toBe(409);
+    expect(mocks.startAggregateJob).toHaveBeenCalledTimes(2);
+  });
+
   test("joins the active aggregate job without starting another workflow", async () => {
     mocks.startAggregateJob.mockResolvedValue({ kind: "joined", job });
     const response = await POST(
@@ -159,6 +192,17 @@ describe("refresh job APIs", () => {
     expect(mocks.tryRecoverActiveRefreshJob).toHaveBeenCalledOnce();
   });
 
+  test("rejects unauthenticated job creation requests", async () => {
+    mocks.isNewsApiAuthorized.mockReturnValue(false);
+    const response = await POST(
+      new Request("https://news.test/api/refresh-jobs", { method: "POST" }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
+    expect(mocks.startAggregateJob).not.toHaveBeenCalled();
+  });
+
   test("returns only the shared owner's status and source checkpoints", async () => {
     const response = await GET_JOB(new Request("https://news.test/api/refresh-jobs/job-1"), {
       params: Promise.resolve({ jobId: job.id }),
@@ -179,6 +223,59 @@ describe("refresh job APIs", () => {
     });
     expect(JSON.stringify(body)).not.toContain("secret-token");
     expect(mocks.getOwnedRefreshJob).toHaveBeenCalledWith(job.id);
+  });
+
+  test("returns not found when a job has no article progress", async () => {
+    mocks.getRefreshArticleProgress.mockResolvedValue(null);
+    const response = await GET_JOB(new Request("https://news.test/api/refresh-jobs/job-1"), {
+      params: Promise.resolve({ jobId: job.id }),
+    });
+    expect(response.status).toBe(404);
+  });
+
+  test("returns not found when the requested job does not exist", async () => {
+    mocks.getOwnedRefreshJob.mockResolvedValue(null);
+    const response = await GET_JOB(new Request("https://news.test/api/refresh-jobs/missing"), {
+      params: Promise.resolve({ jobId: "missing" }),
+    });
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Not found" });
+    expect(mocks.getRefreshJobSources).not.toHaveBeenCalled();
+  });
+
+  test("returns null from the active-job endpoint when article progress is unavailable", async () => {
+    mocks.getRefreshArticleProgress.mockResolvedValue(null);
+    const response = await GET(new Request("https://news.test/api/refresh-jobs"));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ job: null });
+  });
+
+  test("returns the existing job in a conflict when another aggregate job owns the slot", async () => {
+    mocks.startAggregateJob.mockResolvedValue({ kind: "busy", job });
+
+    const response = await POST(
+      new Request("https://news.test/api/refresh-jobs", { method: "POST" }),
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ jobId: job.id, status: job.status });
+  });
+
+  test("keeps the created job when enqueue markers cannot be written", async () => {
+    mocks.start.mockRejectedValue(new Error("enqueue outcome unknown"));
+    mocks.markEnqueueUnknown.mockRejectedValue(new Error("database unavailable"));
+    mocks.markNeedsReconciliation.mockRejectedValue(new Error("database unavailable"));
+
+    const response = await POST(
+      new Request("https://news.test/api/refresh-jobs", { method: "POST" }),
+    );
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ jobId: job.id });
+    expect(mocks.markEnqueueUnknown).toHaveBeenCalledOnce();
+    expect(mocks.markNeedsReconciliation).toHaveBeenCalledOnce();
   });
 
   test("includes article progress in the active-job response", async () => {
